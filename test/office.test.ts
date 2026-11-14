@@ -547,7 +547,7 @@ test('agents get broad dev tools, secrets/rm/deploy tools are denied, and worksp
   const seen: RunOptions[] = [];
   const run = async (o: RunOptions) => {
     seen.push(o);
-    return { ok: true, structured: { status: 'done', report: 'ok' }, costUsd: 0 };
+    return { ok: true, structured: { status: 'done', summary: 'ok' }, costUsd: 0 };
   };
   const office = new Office({ store: new Store(null), run, workspace: ws, permissionMode: 'acceptEdits' });
   assert.ok(existsSync(join(ws, 'CLAUDE.md')));
@@ -566,24 +566,26 @@ test('agents get broad dev tools, secrets/rm/deploy tools are denied, and worksp
   }
 });
 
-test('release tasks (from "release"/"deploy"/"push" in Akhil\'s message) may deploy; others may not', async () => {
+test('only explicitly authorized release tasks may deploy', async () => {
   const { mkdtempSync } = await import('node:fs');
   const seen: RunOptions[] = [];
   const run = async (o: RunOptions) => {
     seen.push(o);
     if (o.tools === '') return { ok: true, structured: { reply: 'ok', delegations: [{ agentId: (globalThis as any).__id, title: 'ship', instructions: 'x' }] }, costUsd: 0 };
-    return { ok: true, structured: { status: 'done', report: 'ok' }, costUsd: 0 };
+    return { ok: true, structured: { status: 'done', summary: 'ok' }, costUsd: 0 };
   };
   const office = new Office({ store: new Store(null), run, workspace: mkdtempSync(join(tmpdir(), 'office-rel-')), permissionMode: 'acceptEdits' });
   (globalThis as any).__id = office.hire({ name: 'R', title: 'Software Engineer', team: 'Engineering', jobDescription: 'x' }).id;
   await office.chat('please do this');
-  await office.chat('commit and push this');
+  await office.chat('do not deploy or push this');
+  await office.chat('/release commit and push this');
   await new Promise((r) => setTimeout(r, 100));
   const workers = seen.filter((o) => o.tools !== '');
-  assert.equal(workers.length, 2);
+  assert.equal(workers.length, 3);
   assert.ok(workers[0].disallowedTools?.includes('Bash(vercel:*)') && workers[0].allowedTools?.includes('Bash(git:*)'));
-  assert.ok(!workers[1].disallowedTools?.includes('Bash(vercel:*)') && workers[1].allowedTools?.includes('Bash(vercel:*)'));
-  assert.ok(workers[1].disallowedTools?.includes('Bash(rm:*)'), 'rm stays denied on release');
+  assert.ok(!workers[2].disallowedTools?.includes('Bash(vercel:*)') && workers[2].allowedTools?.includes('Bash(vercel:*)'));
+  assert.ok(workers[1].disallowedTools?.includes('Bash(git push:*)'), 'negated request stays restricted');
+  assert.ok(workers[2].disallowedTools?.includes('Bash(rm:*)'), 'rm stays denied on release');
 });
 
 test('Boss askAkhil items land in the Inbox (deduped) and answers go back to the Boss', async () => {
@@ -735,14 +737,14 @@ test('a Project Manager settles a blocked question: reads files, asks a teammate
     if (o.systemPrompt?.includes('TRIAGE MODE')) {
       triage.push(o);
       const q = o.prompt.trimEnd();
-      if (q.endsWith('Which legal text?')) return { ok: true, costUsd: 0, structured: { action: 'ask_teammate', teammateId: lena, teammateTask: 'Write the clause.' } };
+      if (q.endsWith('Which clause text?')) return { ok: true, costUsd: 0, structured: { action: 'ask_teammate', teammateId: lena, teammateTask: 'Write the clause.' } };
       if (q.endsWith('Approve spend?')) return { ok: true, costUsd: 0, structured: { action: 'answer', answer: 'Yes', ownerDecision: true, question: 'Approve the spend?' } };
       return { ok: true, costUsd: 0, structured: { action: 'answer', answer: 'Use Postgres.' } };
     }
     if (o.tools === '') return { ok: true, costUsd: 0, structured: { reply: 'ok', delegations: [] } };
     if (o.prompt.includes('Answer for')) return { ok: true, costUsd: 0, structured: { status: 'done', summary: 'CLAUSE TEXT' } };
     devPrompts.push(o.prompt);
-    const q = ['Which db?', 'Which legal text?', 'Approve spend?', 'Which db?'][devPrompts.length - 1];
+    const q = ['Which db?', 'Which clause text?', 'Approve spend?', 'Which db?'][devPrompts.length - 1];
     return q ? { ok: true, sessionId: 's', costUsd: 0, structured: { status: 'needs_input', summary: '', question: q } } : { ok: true, costUsd: 0, structured: { status: 'done', summary: 'ok' } };
   };
   const { office, store } = setup(run);
@@ -755,7 +757,7 @@ test('a Project Manager settles a blocked question: reads files, asks a teammate
   assert.equal(triage[0].tools, 'Read,Glob,Grep', 'the PM triages with read-only tools');
   assert.ok(triage[0].systemPrompt!.includes('Project Manager'));
   assert.equal(qs.find((q) => q.text === 'Which db?')!.answeredBy, 'pm');
-  assert.equal(qs.find((q) => q.text === 'Which legal text?')!.answer, 'CLAUSE TEXT', 'the teammate result became the answer');
+  assert.equal(qs.find((q) => q.text === 'Which clause text?')!.answer, 'CLAUSE TEXT', 'the teammate result became the answer');
   assert.ok(devPrompts[2].includes('CLAUSE TEXT'));
   const spend = qs.find((q) => q.text === 'Approve the spend?')!;
   assert.equal(spend.status, 'open', 'owner decisions are never auto-answered');
@@ -803,7 +805,7 @@ test('MEMORY.md is seeded and its facts are put in worker prompts', async () => 
   const prompts: string[] = [];
   const run = async (o: RunOptions) => {
     if (o.tools !== '') prompts.push(o.prompt);
-    return { ok: true, structured: { status: 'done', report: 'ok' }, costUsd: 0 };
+    return { ok: true, structured: { status: 'done', summary: 'ok' }, costUsd: 0 };
   };
   const office = new Office({ store: new Store(null), run, workspace: ws, permissionMode: 'acceptEdits' });
   assert.ok(existsSync(join(ws, 'MEMORY.md')));
@@ -823,4 +825,134 @@ test('a session set to Gemini keeps that provider after loading saved state', as
   const s = migrate({ agents: [], tasks: [], questions: [], chat: [], settings: { provider: 'gemini', claudeModel: 'x', openaiModel: '' } } as any);
   assert.equal(s.settings.provider, 'gemini');
   assert.equal(migrate({ agents: [], tasks: [], questions: [], chat: [], settings: { provider: 'nonsense' } } as any).settings.provider, 'claude');
+});
+
+test('a cancelled attempt finishes draining before its retry can run', async () => {
+  const attempts: ((result: Awaited<ReturnType<ClaudeRunner>>) => void)[] = [];
+  const { office } = setup(() => new Promise(resolve => attempts.push(resolve)));
+  const agent = office.hire({ title: 'Developer', jobDescription: 'Build' });
+  const task = office.createTask(agent.id, 'Build', 'Build the feature');
+  await wait(() => attempts.length === 1);
+
+  office.cancel(task.id);
+  office.retry(task.id);
+  assert.equal(task.status, 'queued');
+  attempts[0]({ ok: false, error: 'stopped (SIGTERM)', costUsd: 0 });
+  await wait(() => attempts.length === 2);
+  assert.equal(task.status, 'running');
+  assert.equal(task.error, undefined);
+  attempts[1]({ ok: true, structured: { status: 'done', summary: 'Built' }, costUsd: 0 });
+  await wait(() => task.status === 'done');
+});
+
+test('firing an agent does not start its queued work', async () => {
+  let starts = 0;
+  let finish!: () => void;
+  const { office } = setup(async () => {
+    starts++;
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { ok: false, costUsd: 0 };
+  });
+  const agent = office.hire({ title: 'Developer', jobDescription: 'Build' });
+  const first = office.createTask(agent.id, 'First', 'x');
+  const second = office.createTask(agent.id, 'Second', 'y');
+  await wait(() => first.status === 'running');
+  office.fire(agent.id);
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(starts, 1);
+  assert.equal(first.status, 'cancelled');
+  assert.equal(second.status, 'cancelled');
+});
+
+test('owner approval cannot be routed to a teammate and resumes only when unpaused', async () => {
+  let coworkerId = '';
+  const prompts: RunOptions[] = [];
+  const { office, store } = setup(async o => {
+    if (o.systemPrompt?.includes('TRIAGE MODE')) return {
+      ok: true, costUsd: 0, structured: { action: 'ask_teammate', teammateId: coworkerId, teammateTask: 'Decide' },
+    };
+    prompts.push(o);
+    return o.resume
+      ? { ok: true, costUsd: 0, structured: { status: 'done', summary: 'Continued' } }
+      : { ok: true, costUsd: 0, sessionId: 'run-1', structured: { status: 'needs_input', question: 'Approve the payment?' } };
+  });
+  coworkerId = office.hire({ title: 'Assistant', jobDescription: 'Help' }).id;
+  const agent = office.hire({ title: 'Developer', jobDescription: 'Build' });
+  const task = office.createTask(agent.id, 'Build', 'x');
+  await wait(() => store.state.questions.some(q => q.status === 'open'));
+  assert.equal(store.state.tasks.length, 1);
+  office.setSettings({ paused: true });
+  office.answer(store.state.questions[0].id, 'Approved');
+  await new Promise(setImmediate);
+  assert.equal(task.status, 'queued');
+  assert.equal(prompts.length, 1);
+  office.setSettings({ paused: false });
+  await wait(() => task.status === 'done');
+  assert.equal(prompts[1].resume, 'run-1');
+  assert.match(prompts[1].prompt, /Approved/);
+});
+
+test('startup recovers an interrupted blocking question', async () => {
+  const workspace = join(tmpdir(), 'office-test-ws');
+  const { office, store } = setup(async o => {
+    if (o.systemPrompt?.includes('TRIAGE MODE')) return new Promise(() => {});
+    return { ok: true, costUsd: 0, structured: { status: 'needs_input', question: 'Which format?' } };
+  });
+  const agent = office.hire({ title: 'Developer', jobDescription: 'Build' });
+  const task = office.createTask(agent.id, 'Build', 'x');
+  await wait(() => task.status === 'waiting_input');
+  assert.equal(store.state.questions.length, 0);
+  new Office({ workspace, store, permissionMode: 'acceptEdits', run: async () => ({ ok: false, costUsd: 0 }) });
+  assert.equal(store.state.questions[0].text, 'Which format?');
+  assert.equal(store.state.questions[0].status, 'open');
+});
+
+test('invalid worker output does not release dependent tasks', async () => {
+  const { office } = setup(async o => ({
+    ok: true, costUsd: 0, structured: o.tools === '' ? { reply: 'ok', delegations: [] } : {},
+  }));
+  assert.throws(() => office.hire({ title: 'Developer', jobDescription: 'x', skills: 'qa' as unknown as string[] }), /invalid skills/);
+  const agent = office.hire({ title: 'Developer', jobDescription: 'Build' });
+  const first = office.createTask(agent.id, 'First', 'x');
+  const second = office.createTask(agent.id, 'Second', 'y', [first.id]);
+  await wait(() => second.status === 'cancelled');
+  assert.equal(first.status, 'failed');
+});
+
+test('publishes a running preview and queues its annotated feedback for the same agent and workspace', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const address = 'http://127.0.0.1:4173/demo';
+  let finish!: () => void;
+  const requests: RunOptions[] = [];
+  const { office } = setup(async options => {
+    requests.push(options);
+    if (requests.length === 1) {
+      options.onPreview?.('https://example.com/');
+      options.onPreview?.(address);
+      await new Promise<void>(resolve => { finish = resolve; });
+    }
+    return { ok: true, costUsd: 0, structured: { status: 'done', summary: 'Ready' } };
+  });
+  const agent = office.hire({ name: 'Dev', title: 'Developer', jobDescription: 'Build' });
+  await office.chat('@Dev run the app locally and open a preview');
+  const source = office.state.tasks[0];
+  await wait(() => source.previewUrl === address);
+  assert.equal(source.status, 'running');
+
+  office.setWorkspace(mkdtempSync(join(tmpdir(), 'preview-other-workspace-')));
+  const drawing = { width: 600, height: 400, strokes: [[[100, 150], [400, 450]]] };
+  assert.throws(() => office.queuePreviewFeedback(source.id, { url: 'https://example.com', note: 'Change the title', drawing }), /address changed/);
+  assert.throws(() => office.queuePreviewFeedback(source.id, { url: address, note: 'Change the title', drawing: { ...drawing, strokes: [[[1001, 0]]] } }), /drawing/i);
+
+  const feedback = office.queuePreviewFeedback(source.id, { url: address, note: 'Change the title', drawing });
+  assert.equal(feedback.agentId, agent.id);
+  assert.equal(feedback.workspace, source.workspace);
+  assert.equal(feedback.status, 'queued');
+  assert.deepEqual(feedback.previewFeedback?.drawing, drawing);
+  finish();
+  await wait(() => feedback.status === 'done');
+  assert.equal(requests[1].cwd, source.workspace);
+  assert.match(requests[1].prompt, /Mark 1: 100,150 → 400,450/);
+  assert.match(requests[1].prompt, /Change the title/);
 });

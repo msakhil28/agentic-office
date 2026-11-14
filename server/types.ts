@@ -53,6 +53,20 @@ export interface ActivityItem {
 
 export type TaskStatus = 'blocked' | 'queued' | 'running' | 'waiting_input' | 'done' | 'failed' | 'cancelled';
 
+export interface PreviewDrawing {
+  width: number;
+  height: number;
+  /** Each point is [x, y] in thousandths of the preview viewport, measured from the top left. */
+  strokes: [number, number][][];
+}
+
+export interface PreviewFeedback {
+  taskId: string;
+  url: string;
+  note: string;
+  drawing: PreviewDrawing;
+}
+
 export interface Task {
   id: string;
   agentId: string;
@@ -64,6 +78,8 @@ export interface Task {
   sessionId?: string;
   sessionProvider?: Provider;
   result?: string;
+  previewUrl?: string;
+  previewFeedback?: PreviewFeedback;
   /** Short handoff used when a long task continues in a fresh CLI conversation. */
   checkpoint?: string;
   checkpointCount?: number;
@@ -71,8 +87,10 @@ export interface Task {
   autoAnswers?: number;
   /** Questions this task's agent has asked, to catch repeats. */
   asked?: string[];
-  /** The question waiting on a teammate's reply (see answerTo). */
+  /** The blocking question, persisted before triage so it can be recovered on restart. */
   pendingQuestion?: string;
+  /** Answer for the next scheduled run, retained if the server restarts mid-run. */
+  resumeAnswer?: string;
   /** For a teammate's "answer for X" task: the blocked task its result answers. */
   answerTo?: string;
   /** The manager who planned this task; he reviews the plan when its wave of tasks settles. */
@@ -83,8 +101,8 @@ export interface Task {
   review?: boolean;
   error?: string;
   costUsd: number;
-  /** Akhil asked for a release: commit, push and deploy are allowed for this task. */
-  release?: boolean;
+  /** The owner explicitly authorized a release using /release. */
+  releaseAuthorized?: boolean;
   /** Folder the task runs in; fixed at first start so resumed sessions find their files. */
   workspace?: string;
   startedAt?: string;

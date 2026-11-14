@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { ActivityItem, PlanLimits } from './types.ts';
 import type { AzureConfig } from './azure.ts';
+import { previewAnnouncement } from './preview.ts';
 
 export interface RunOptions {
   prompt: string;
@@ -32,6 +33,7 @@ export interface RunOptions {
   onSpawn?: (child: ChildProcess) => void;
   /** Called with what the agent does as it works (tool calls, messages). */
   onActivity?: (items: ActivityItem[]) => void;
+  onPreview?: (url: string) => void;
 }
 
 export interface RunResult {
@@ -96,9 +98,13 @@ export const runClaude: ClaudeRunner = (o) => {
       }
       if (ev.type === 'result') last = ev;
       else if (ev.type === 'system' && /compact/i.test(String(ev.subtype ?? ''))) compactionObserved = true;
-      else if (ev.type === 'assistant' && o.onActivity) {
+      else if (ev.type === 'assistant') {
+        for (const block of ev.message?.content ?? []) {
+          const url = block.type === 'text' && previewAnnouncement(block.text);
+          if (url) o.onPreview?.(url);
+        }
         const items = describeEvent(ev);
-        if (items.length) o.onActivity(items);
+        if (items.length) o.onActivity?.(items);
       }
       else if (ev.type === 'rate_limit_event') limits = mergeLimits(limits, ev.rate_limit_info);
     };
@@ -113,6 +119,7 @@ export const runClaude: ClaudeRunner = (o) => {
       }
     });
     child.stderr.on('data', (d) => (stderr += d));
+    child.stdin.on('error', (err) => { stderr += err.message; });
     child.on('error', (err) => resolve({ ok: false, error: err.message, costUsd: 0 }));
     child.on('close', (code, signal) => {
       onLine(buf);

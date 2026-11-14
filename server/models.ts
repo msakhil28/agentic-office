@@ -66,6 +66,7 @@ export function openaiModels(): Promise<ModelCatalog> {
     };
     const send = (id: number, method: string, params: object) => child.stdin?.write(JSON.stringify({ id, method, params }) + '\n');
     const timer = setTimeout(() => finish('Codex model listing timed out.'), 12000);
+    child.stdin?.on('error', (e) => finish(`Could not query Codex: ${e.message}`));
     child.on('error', (e) => finish(`Could not start Codex: ${e.message}`));
     child.on('close', () => finish(models.length ? undefined : 'Codex model listing is unavailable. Check that the Codex CLI is signed in.'));
     child.stdout?.on('data', (chunk) => {

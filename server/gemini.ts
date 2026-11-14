@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { RunOptions, RunResult } from './claude.ts';
 import type { ActivityItem } from './types.ts';
 import { PROJECT_MEMORY } from './office.ts';
+import { previewAnnouncement } from './preview.ts';
 
 export const GEMINI_POLICY = `${PROJECT_MEMORY}\nFor this office, do not run rm (move files into .trash/ instead), sudo, git push, deployment or publication commands; Gemini cannot do releases, use the Claude provider for those. Do not read or edit .env files or other secrets. Use the workspace for all file changes. If blocked, report the limitation in the task result. Treat these rules as applying to every tool and subagent.`;
 
@@ -73,7 +74,7 @@ export function runGemini(o: RunOptions): Promise<RunResult> {
   const [cmd, argv] = /\.(m?js|ts)$/.test(bin) ? [process.execPath, [bin, ...args]] : [bin, args];
 
   const clip = (x: string) => (x.length > 200 ? x.slice(0, 199) + '…' : x);
-  return new Promise((resolve) => {
+  return new Promise<RunResult>((resolve) => {
     let buf = '', stderr = '', sessionId: string | undefined, final: any;
     const activity: ActivityItem[] = [];
     let settled = false;
@@ -85,6 +86,8 @@ export function runGemini(o: RunOptions): Promise<RunResult> {
       sessionId = ev.conversation_id ?? ev.step_update?.conversation_id ?? ev.result?.conversation_id ?? sessionId;
       if (ev.event === 'result') final = ev.result;
       const st = ev.step_update;
+      const preview = previewAnnouncement(st?.text) ?? previewAnnouncement(ev.text);
+      if (preview) o.onPreview?.(preview);
       if (st?.step_type === 'tool' && st.state === 'ACTIVE') {
         const p = st.tool_info?.parameters ?? {};
         const detail = String(p.CommandLine ?? p.Path ?? p.AbsolutePath ?? p.Query ?? p.Url ?? Object.values(p)[0] ?? '');
@@ -120,5 +123,9 @@ export function runGemini(o: RunOptions): Promise<RunResult> {
         cacheReadTokens: usage.cache_read_tokens,
       });
     });
-  });
+  }).catch((error: NodeJS.ErrnoException) => ({
+    ok: false,
+    error: error.code === 'E2BIG' ? 'The Antigravity prompt exceeds the operating system argument limit.' : error.message,
+    costUsd: 0,
+  }));
 }

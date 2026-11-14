@@ -60,24 +60,37 @@ npm start
 | Alerts | Settings → Enable alerts shows a browser notification when an agent needs you or all work finishes, while the tab is hidden. |
 | Deep links | `#Team`, `#Inbox` etc. work, including Back/Forward. |
 
+## Preview an app
+
+Ask the Boss or a specific hire to run the app locally and open a preview, for example `@Dev run this app locally and open a preview`. The worker starts the project's dev server and reports its loopback URL. New previews open on the right, or below Office on a narrow screen. Use **Preview** in the header to reopen a preview or switch to one from another task in the current session.
+
+Use the app directly to find the screen you want to change. Choose **Draw** to add numbered marks, add a note identifying the screen and change, then choose **Send to [agent]**. Office queues a follow-up for the original agent in the same workspace. It includes your note, the preview address, the viewport size and the drawing coordinates. Changes appear through the app's own hot reload, or you can use **Reload**.
+
+The preview works on the computer running Office and uses `preview.localhost` on the dev server's port to isolate it from the Office login. If your dev server checks hostnames, allow `preview.localhost`. Apps that disallow embedding, or rely on unsupported frame features, can be opened with **Open in tab**. The dev server must keep running for the preview to work.
+
 ## The 3D office
 
-Above the Boss chat is a real-time 3D office (WebGL via [Three.js](https://threejs.org), served locally, so no internet is needed). **hide** collapses it to a one-line bar. The scene is an isometric office on a warm wood floor with tall windows: a glass Boss office and meeting room along the back (with a wall dashboard showing tasks done, running, waiting on you and spend), team pods on coloured rugs in the open area, and a food court and sofa corner on the right.
+Above the Boss chat is a live, single-floor 3D headquarters, rendered locally with Three.js. Two department wings flank an indoor garden and social lounge. A stone circulation loop and an east promenade connect the departments, reception and amenities on the same floor. The default plan is 52 × 40.2 scene metres, with room depth growing for larger teams. **hide** collapses the office to a one-line bar.
 
 | Area | What's there |
 |---|---|
-| Boss's office | Glass-walled room with a walnut desk, red leather chair, guest chairs, bookshelf, sofa and rug. |
-| Open plan | One cubicle per team, with partitions in the team's colour and a name plate. Monitors glow green while an agent works and amber when it needs you, and a speech bubble shows its latest step. |
-| Lounge | Burger, pizza and noodle stalls, a vending machine, six dining tables, a coffee counter and a water cooler. |
+| Department wings | Separate rooms with glass partitions, doorways, signs and workstations. Engineering has equipment racks and a workbench, QA has device testing desks, Marketing has a creative lounge, and Legal and Operations have shelving. Rooms grow to accommodate additional hires. |
+| North wing | Director's office, a six-seat boardroom with a live task dashboard, and two meeting rooms. |
+| Central shared space | Circular indoor garden with a curved bench, a collaboration table, social lounge and town hall. Clear corridors run along both sides. |
+| Amenities wing | A 24-seat cafeteria with a serving counter and coffee bar, game room with pool, table tennis, arcades and console seating, a library with call booths, and a wellness room with stretch mats and resting space. |
+| Reception | Entrance portal, reception desk, visitor seating and storage lockers along the front of the floor. |
 
 | Control | Action |
 |---|---|
 | Drag | Rotate the camera. |
 | Right-drag / two fingers | Pan. |
-| **+** / **−** / **⟲** | Zoom in, zoom out, reset the view. |
-| Click a person or name tag | Open the Live tab. |
+| **+** / **−** / **↺** | Zoom in, zoom out, reset the view. |
+| **Plan** / **3D** | Switch between the default overhead floor plan and the perspective view. |
+| Explore the office | Focus on departments, cafeteria, game room, library, wellness room or town hall. The Other team appears as Operations. |
+| Expand button | Fill the browser with the office. Press Escape or the button again to return. |
+| Click a person or name tag | Open the Live tab. Name tags also support keyboard activation. |
 
-Idle agents get up now and then and walk the corridor, through the doors, to a colleague's cubicle or the lounge. At the lounge they grab food, then either sit at a dining table to eat or carry it back and leave it on their desk for a while. When work arrives they head straight back to their desk. The animation pauses while the tab is hidden and respects reduced-motion settings. Browsers without WebGL2 get the flat pixel-art floor plan instead.
+Idle hires walk through department doorways and along the circulation loop to visit colleagues, get coffee, eat in the cafeteria or take breaks in the game room, library and wellness room. When work arrives, they retrace their route to their desk. Monitor lights and name-tag dots indicate active work or questions, and task bubbles show current activity. Animation pauses while the office is hidden and respects reduced-motion settings. Browsers without WebGL2 get the flat pixel-art floor plan instead.
 
 ## How work flows
 
@@ -114,7 +127,7 @@ The shared catalog lives in the Agentic Office repo at `.agents/skills/<name>/SK
 | | Allowed | Denied |
 |---|---|---|
 | Web | Search and fetch (workers only) | — |
-| Commands | `node npm npx pnpm yarn bun tsc python pytest pip make go cargo`, `curl nohup lsof kill pkill chmod ln tar zip unzip jq brew docker`, `mv cp touch find head tail wc sed sort diff ps pgrep sleep stat which date awk cut tr uniq xargs tee basename dirname du df open`, all `git` commands, Playwright via `npx`. Files are deleted by moving them into `.trash/` | `rm`, `sudo`. `ssh`, `scp`, `rsync`, `npm`/`pnpm`/`yarn publish`, `gh`, `vercel`, `netlify`, `fly`, `docker push` and similar deploy tools are denied except on release tasks |
+| Commands | `node npm npx pnpm yarn bun tsc python pytest pip make go cargo`, `curl nohup lsof kill pkill chmod ln tar zip unzip jq brew docker`, `mv cp touch find head tail wc sed sort diff ps pgrep sleep stat which date awk cut tr uniq xargs tee basename dirname du df open`, local `git` commands, Playwright via `npx`. Files are deleted by moving them into `.trash/` | `rm`, `sudo`. `ssh`, `scp`, `rsync`, `npm`/`pnpm`/`yarn publish`, `gh`, `vercel`, `netlify`, `fly`, `docker push`, `git push` and similar deploy tools are denied except on release tasks |
 | Files | Read and edit inside the workspace | Reading or editing `.env` |
 | MCP | — | No MCP tools (see cost control) |
 
@@ -143,7 +156,7 @@ Measured: Boss context ~75k → ~1.3k tokens, worker ~41k → ~9k per turn.
 
 ## Local and Wi-Fi access
 
-Open `http://localhost:3000/` on the computer running the server. For phone access, set `OFFICE_LAN_INTERFACE` to the computer's Wi-Fi interface in `.env.local` (for example, `OFFICE_LAN_INTERFACE=en0` on a Mac whose Wi-Fi interface is `en0`), then restart. On the same Wi-Fi, open the address printed at startup. The **Copy access link** button in the header copies the Wi-Fi address when available and the localhost address otherwise.
+Open `http://localhost:3000/` on the computer running the server. For phone access, set `OFFICE_LAN_INTERFACE` to the Wi-Fi interface, choose a non-default `OFFICE_PIN`, and set `OFFICE_LAN_TLS_CERT` and `OFFICE_LAN_TLS_KEY` to the PEM certificate and private key paths in `.env.local`. The certificate must cover the server's Wi-Fi IP address and be trusted by the phone. Restart and open the HTTPS address printed at startup. **Copy access link** copies that address when Wi-Fi access is available.
 
 | | |
 |---|---|
@@ -157,7 +170,8 @@ Open `http://localhost:3000/` on the computer running the server. For phone acce
 | Variable | Default | Purpose |
 |---|---|---|
 | `OFFICE_PIN` | `1234` | 4-digit access code for new devices. |
-| `OFFICE_LAN_INTERFACE` | — | Network interface whose IPv4 address can also serve the app on port 3000. |
+| `OFFICE_LAN_INTERFACE` | — | Network interface whose IPv4 address can also serve the app over HTTPS on port 3000. |
+| `OFFICE_LAN_TLS_CERT`, `OFFICE_LAN_TLS_KEY` | — | Paths to the PEM certificate and private key required for Wi-Fi access. |
 | `OFFICE_DATA` | `./data` | State directory. |
 | `OFFICE_WORKSPACE` | `./workspace` | Default workspace until you pick one in the UI. |
 | `AGENT_PERMISSION_MODE` | `acceptEdits` | Claude permission mode. |
@@ -209,7 +223,7 @@ Click any column header in the Usage, Tasks and Skills tables to sort; click aga
 
 ## Releases
 
-Git is always allowed (commit, push, pull, `git -C`). Deploy and publish only happen when you ask for a **release**: put "release", "deploy" or "push" in your message to the Boss. Tasks created from that message (and any subtasks a manager plans from them) are marked as release tasks and get those commands; every other task has them denied. Agents never use `rm`; they move files to `.trash/` in the workspace for you to empty.
+Start a chat message with `/release` followed by the release instructions to authorize Claude workers to push, deploy, or publish for that request. For example, use `/release @Dev push the approved commit to origin`. To authorize a blocked task from its Inbox question, start the answer with `/release` and describe what it may release. Ordinary requests retain local Git commands and deny release commands. Release tasks created by older versions need new authorization. Agents move files to `.trash/` for you to empty.
 
 ## Chrome access (Claude in Chrome)
 

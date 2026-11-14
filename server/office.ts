@@ -1,3 +1,4 @@
+import { localPreviewUrl, previewAnnouncement, previewDrawing } from './preview.ts';
 import { listSkills, readSkillBody } from './skills.ts';
 import { mkdirSync, statSync, readdirSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -95,9 +96,8 @@ export const DEFAULT_ALLOWED_TOOLS = [
 ];
 
 /** Deploy and publish commands. Allowed only on release tasks (Akhil asks for a "release"). */
-/** Words in Akhil's message that mark the work as a release. */
-export const RELEASE_WORDS = /\b(release|deploy|push)\b/i;
-export const RELEASE_COMMANDS = bash('ssh', 'scp', 'rsync', 'npm publish', 'pnpm publish', 'yarn publish', 'bun publish', 'gh', 'vercel', 'netlify', 'fly', 'flyctl', 'docker push', 'firebase', 'wrangler', 'heroku');
+const RELEASE_PREFIX = /^\/release(?:\s+|$)/i;
+export const RELEASE_COMMANDS = bash('ssh', 'scp', 'rsync', 'npm publish', 'pnpm publish', 'yarn publish', 'bun publish', 'gh', 'vercel', 'netlify', 'fly', 'flyctl', 'docker push', 'git push', 'firebase', 'wrangler', 'heroku');
 
 /** Never available to any agent: secrets stay out of reach, files are moved to .trash instead of deleted. */
 export const ALWAYS_DENIED_TOOLS = [
@@ -200,6 +200,7 @@ const WORKER_SCHEMA = {
   properties: {
     status: { type: 'string', enum: ['done', 'needs_input', 'failed', 'continue'] },
     summary: { type: 'string', description: 'What you produced (with file paths) or why you failed' },
+    previewUrl: { type: 'string', description: 'Local dev server URL, only if the user requested a preview and it is running' },
     question: { type: 'string', description: 'Only when status is needs_input: one clear question for Akhil' },
     questions: {
       type: 'array',
@@ -232,6 +233,7 @@ Rules:
 - Your job: understand what Akhil wants, delegate the work to hired agents whose role fits, track progress, and report results back to Akhil.
 - Route each piece of work by role (Sales, Marketing, Engineering, QA, Product, Release...). Use only agentIds from the roster.
 - Route simple requests directly to one worker. For a small, clear set of steps, delegate directly to workers with dependsOn where needed. Use a manager only when the work genuinely needs multi-role planning or a complex sequence that you cannot specify in one batch. Building or changing a feature, app or code (anything Engineering does that should be tested or released) is never a single-worker job: send it to the Project Manager as ONE task so QA and release follow the build; never give it to Engineering alone.
+- If Akhil asks to run an app locally or open a preview, delegate it to the worker responsible for the app and include the request to leave the local dev server running and publish its URL to Office.
 - Independent pieces of work may run in parallel (no dependsOn).
 - Work that uses or changes another task's output (the same files, a draft being finalised, tests of something being built) MUST wait: put the open task's id (or this reply's key) in dependsOn. Never run it in parallel with the work it depends on.
 - A project that needs several roles in sequence (e.g. legal -> engineering -> QA -> release) goes to the Project Manager as ONE task so he sequences and monitors it. While a project is in flight, route every follow-up that affects it (new decisions, Akhil's answers, scope changes) to that same manager as ONE task, never straight to a worker, so nothing runs against stale work.
@@ -255,6 +257,11 @@ function ensureProjectMemory(dir: string): void {
   }
 }
 
+function validatedSkills(skills: unknown): string[] {
+  if (!Array.isArray(skills) || skills.length > 30 || skills.some(x => typeof x !== 'string' || !x || x.length > 120)) throw new Error('invalid skills');
+  return [...new Set(skills)];
+}
+
 export class Office {
   private store: Store;
   private run: ClaudeRunner;
@@ -267,7 +274,7 @@ export class Office {
   private skillsDir?: string;
   private allowedTools: string[];
   private autoCompact: number;
-  private running = new Map<string, ChildProcess>();
+  private running = new Map<string, { agentId: string; chrome: boolean; child?: ChildProcess }>();
   bossBusy = 0;
 
   constructor(o: OfficeOptions) {
@@ -291,6 +298,13 @@ export class Office {
     for (const a of this.state.agents) if (a.model === DEFAULT_MODEL) a.model = '';
     // Tasks that were mid-run when the server stopped go back to the queue.
     for (const t of this.state.tasks) if (t.status === 'running') t.status = 'queued';
+    for (const t of this.state.tasks) {
+      if (t.status !== 'waiting_input' || this.state.questions.some(q =>
+        q.taskId === t.id && q.status === 'open' && (!t.pendingQuestion || q.text === t.pendingQuestion))) continue;
+      if (this.state.tasks.some(helper => helper.answerTo === t.id && isOpen(helper.status))) continue;
+      const agent = this.state.agents.find(a => a.id === t.agentId);
+      if (agent) this.escalate(agent, t, t.pendingQuestion ?? t.asked?.at(-1) ?? 'What should I do to continue this task?');
+    }
     this.pumpAll();
   }
 
@@ -364,9 +378,14 @@ export class Office {
     const runner = provider === 'claude' ? this.run : provider === 'gemini' ? this.runGemini : this.runOpenai;
     const azure = provider === 'azure' ? this.azure() : undefined;
     const started = Date.now();
-    const res = provider === 'azure' && !azure
-      ? { ok: false, error: 'Microsoft Foundry is not configured: open Settings and enter the endpoint, API key and deployment.', costUsd: 0 } as RunResult
-      : await runner({ ...o, model, autoCompact: this.autoCompact, azure });
+    let res: RunResult;
+    try {
+      res = provider === 'azure' && !azure
+        ? { ok: false, error: 'Microsoft Foundry is not configured: open Settings and enter the endpoint, API key and deployment.', costUsd: 0 }
+        : await runner({ ...o, model, autoCompact: this.autoCompact, azure });
+    } catch (error) {
+      res = { ok: false, error: error instanceof Error ? error.message : String(error), costUsd: 0 };
+    }
     const u = this.state.usage;
     u.calls++;
     u.costUsd += res.costUsd;
@@ -398,16 +417,20 @@ export class Office {
 
   /** Akhil talks to the Boss. Returns once the Boss has replied; delegated work runs in the background. */
   async chat(text: string): Promise<void> {
+    text = text.trim();
+    const release = RELEASE_PREFIX.test(text);
+    const request = text.replace(RELEASE_PREFIX, '').trim();
+    if (!request) throw new Error('Release authorization needs a task description.');
     this.post('akhil', text);
     // "@Name do this" goes straight to that agent, skipping the Boss.
-    const dm = /^@([\w-]+)[\s,:]+([\s\S]+)$/.exec(text.trim());
+    const dm = /^@([\w-]+)[\s,:]+([\s\S]+)$/.exec(request);
     const target = dm && this.state.agents.find((a) => a.name.toLowerCase() === dm[1].toLowerCase());
     if (dm && target) {
-      this.createTask(target.id, clipText(dm[2].replace(/\s+/g, ' '), 60), dm[2], [], RELEASE_WORDS.test(text));
+      this.createTask(target.id, clipText(dm[2].replace(/\s+/g, ' '), 60), dm[2], [], release);
       this.post('boss', `📨 Sent straight to **${target.name}** (${target.title}).`);
       return;
     }
-    await this.askBoss(`Akhil says:\n${text}`, true, RELEASE_WORDS.test(text));
+    await this.askBoss(`Akhil says:\n${request}`, true, release);
   }
 
   private snapshot(event: string): string {
@@ -494,7 +517,7 @@ export class Office {
       model: this.state.settings.provider === 'claude' ? input.model?.trim() ?? '' : '',
       ...(this.state.settings.provider === 'gemini' && input.model?.trim() ? { geminiModel: input.model.trim() } : {}),
       ...((this.state.settings.provider === 'openai' || this.state.settings.provider === 'azure') && input.model?.trim() ? { openaiModel: input.model.trim() } : {}),
-      skills: input.skills ?? [],
+      skills: validatedSkills(input.skills === undefined ? [] : input.skills),
       ...(input.browser ? { browser: true } : {}),
       hiredAt: now(),
     };
@@ -519,8 +542,7 @@ export class Office {
   setAgentSkills(agentId: string, skills: string[]): Agent {
     const agent = this.state.agents.find((a) => a.id === agentId);
     if (!agent) throw new Error('agent not found');
-    if (!Array.isArray(skills) || skills.length > 30 || skills.some((x) => typeof x !== 'string' || !x || x.length > 120)) throw new Error('invalid skills');
-    agent.skills = [...new Set(skills)];
+    agent.skills = validatedSkills(skills);
     this.store.changed();
     return agent;
   }
@@ -543,8 +565,8 @@ export class Office {
   fire(agentId: string): void {
     const agent = this.state.agents.find((a) => a.id === agentId);
     if (!agent) throw new Error('agent not found');
-    for (const t of this.state.tasks) if (t.agentId === agentId && isOpen(t.status)) this.cancel(t.id);
     this.state.agents = this.state.agents.filter((a) => a.id !== agentId);
+    for (const t of this.state.tasks) if (t.agentId === agentId && isOpen(t.status)) this.cancel(t.id);
     this.post('system', `${agent.name} left the office.`);
   }
 
@@ -556,7 +578,9 @@ export class Office {
    * Anything that can't be resolved (or would form a cycle) is reported in the chat instead of silently dropped.
    */
   createBatch(items: { key?: string; agentId: string; title: string; instructions: string; dependsOn?: string[] }[], release = false, ordered = false): Task[] {
-    const valid = items.filter((d) => this.state.agents.some((a) => a.id === d.agentId));
+    const valid = (Array.isArray(items) ? items : []).filter(d =>
+      d && typeof d.title === 'string' && typeof d.instructions === 'string' &&
+      this.state.agents.some(a => a.id === d.agentId));
     const norm = (x: string) => String(x ?? '').trim().toLowerCase();
     const ref = (k: string): number => {
       const n = norm(k);
@@ -571,7 +595,7 @@ export class Office {
     const external = valid.map(() => new Set<string>());
     const deps = valid.map((d, i) => {
       const out = new Set<number>();
-      for (const k of d.dependsOn ?? []) {
+      for (const k of Array.isArray(d.dependsOn) ? d.dependsOn : []) {
         const j = ref(k);
         // An id of a task that is already open (running, queued, blocked) also works: wait for it to finish.
         const open = j < 0 ? this.state.tasks.find((x) => x.id === String(k).trim() && isOpen(x.status)) : undefined;
@@ -632,7 +656,7 @@ export class Office {
       dependsOn,
       status: dependsOn.length ? 'blocked' : 'queued',
       costUsd: 0,
-      ...(release ? { release: true } : {}),
+      ...(release ? { releaseAuthorized: true } : {}),
       createdAt: now(),
       updatedAt: now(),
     };
@@ -645,7 +669,8 @@ export class Office {
   cancel(taskId: string): void {
     const t = this.task(taskId);
     if (!isOpen(t.status)) return;
-    this.running.get(taskId)?.kill('SIGTERM');
+    this.running.get(taskId)?.child?.kill('SIGTERM');
+    for (const helper of this.state.tasks) if (helper.answerTo === t.id) delete helper.answerTo;
     this.setStatus(t, 'cancelled');
     for (const q of this.state.questions) if (q.taskId === taskId && q.status === 'open') q.status = 'answered';
     this.store.changed();
@@ -663,6 +688,8 @@ export class Office {
     delete t.sessionId; // a fresh run, not a resumed conversation
     delete t.checkpoint;
     delete t.checkpointCount;
+    delete t.resumeAnswer;
+    delete t.pendingQuestion;
     t.activity = [];
     this.setStatus(t, t.dependsOn.length ? 'blocked' : 'queued');
     this.pumpAll();
@@ -686,10 +713,10 @@ export class Office {
     for (const t of this.state.tasks) {
       if (t.status !== 'blocked') continue;
       const deps = t.dependsOn.map((id) => this.state.tasks.find((x) => x.id === id));
-      const dead = deps.find((d) => !d || d.status === 'failed' || d.status === 'cancelled');
-      if (dead) {
-        this.setStatus(t, 'cancelled', `prerequisite "${dead?.title ?? 'removed task'}" did not finish`);
-        this.noteCancelled(`"${t.title}" (prerequisite "${dead?.title ?? 'removed task'}" did not finish)`);
+      const dead = deps.findIndex((d) => !d || d.status === 'failed' || d.status === 'cancelled');
+      if (dead !== -1) {
+        this.setStatus(t, 'cancelled', `prerequisite "${deps[dead]?.title ?? 'removed task'}" did not finish`);
+        this.noteCancelled(`"${t.title}" (prerequisite "${deps[dead]?.title ?? 'removed task'}" did not finish)`);
         this.maybeReview(t);
       } else if (deps.every((d) => d!.status === 'done')) this.setStatus(t, 'queued');
     }
@@ -712,13 +739,43 @@ export class Office {
   /** Starts the agent's next queued task if it is idle. One task at a time per agent. */
   private pump(agentId: string): void {
     if (this.spendBlocked()) return;
-    const busy = this.state.tasks.some((t) => t.agentId === agentId && t.status === 'running');
+    const active = [...this.running.values()];
+    const busy = active.some(run => run.agentId === agentId);
     if (busy) return;
     // All browser agents share the one Chrome window, so only one of them works at a time.
     const agentBrowser = this.state.agents.find((a) => a.id === agentId)?.browser && this.state.settings.provider === 'claude';
-    if (agentBrowser && this.state.tasks.some((t) => t.status === 'running' && this.state.agents.find((a) => a.id === t.agentId)?.browser)) return;
+    if (agentBrowser && active.some(run => run.chrome)) return;
     const next = this.state.tasks.find((t) => t.agentId === agentId && t.status === 'queued');
-    if (next) void this.work(next);
+    if (next) void this.work(next, next.resumeAnswer);
+  }
+
+  queuePreviewFeedback(taskId: string, input: { url?: unknown; note?: unknown; drawing?: unknown }): Task {
+    const source = this.task(taskId);
+    if (!this.state.agents.some(agent => agent.id === source.agentId)) throw new Error('The original agent is no longer in this office.');
+    const url = localPreviewUrl(input?.url);
+    if (!url || source.previewUrl !== url) throw new Error('The preview address changed. Open it again before sending feedback.');
+    const note = typeof input.note === 'string' ? input.note.trim() : '';
+    const drawing = previewDrawing(input.drawing);
+    if (!note || note.length > 2000) throw new Error('Add a note of up to 2,000 characters explaining the change.');
+    const marks = drawing.strokes.map((stroke, index) => {
+      // Keep the shape while limiting prompt length. The original drawing remains with the task.
+      const step = Math.max(1, Math.ceil(stroke.length / 16));
+      const points = stroke.filter((_, i) => i % step === 0 || i === stroke.length - 1);
+      return `Mark ${index + 1}: ${points.map(point => point.join(',')).join(' → ')}`;
+    });
+    const context = `Feedback on your task "${source.title}" (${source.id}). Preview: ${url}.
+Viewport: ${drawing.width} × ${drawing.height} CSS pixels. Marks use coordinates from 0 to 1000 across and down from the viewport’s top left. The user may have scrolled or navigated inside the preview, so use their note to identify the screen.
+${marks.join('\n')}
+
+Requested change:
+${note}
+
+Apply the feedback in this task’s workspace and keep the preview available.`;
+    const task = this.createTask(source.agentId, 'Preview feedback', context);
+    task.workspace = source.workspace ?? this.workspace;
+    task.previewFeedback = { taskId, url, note, drawing };
+    this.post('akhil', `Preview feedback for **${this.agentName(source.agentId)}**: ${note}`, undefined, task.id);
+    return task;
   }
 
   private async work(t: Task, answer?: string): Promise<void> {
@@ -727,11 +784,13 @@ export class Office {
     t.workspace ??= this.workspace;
     t.startedAt = now();
     t.activity ??= [];
-    this.setStatus(t, 'running');
 
     const provider = this.state.settings.provider;
     const canResume = !!answer && t.sessionProvider === provider && !!t.sessionId;
     const useChrome = !!agent.browser && provider === 'claude';
+    const attempt: { agentId: string; chrome: boolean; child?: ChildProcess } = { agentId: agent.id, chrome: useChrome };
+    this.running.set(t.id, attempt);
+    this.setStatus(t, 'running');
     const skills = this.pinnedSkills(agent, useChrome);
     // Codex and Gemini resume with just the new message, so carry current pins there.
     const skillsInPrompt = canResume && provider !== 'claude';
@@ -752,29 +811,47 @@ export class Office {
       resume: canResume ? t.sessionId : undefined,
       permissionMode: this.permissionMode,
       chrome: useChrome,
-      allowedTools: [...(t.release ? [...this.allowedTools, ...RELEASE_COMMANDS] : this.allowedTools), ...(useChrome ? CHROME_TOOLS : [])],
-      disallowedTools: t.release ? ALWAYS_DENIED_TOOLS : DEFAULT_DENIED_TOOLS,
-      onSpawn: (c) => this.running.set(t.id, c),
+      allowedTools: [...(t.releaseAuthorized ? [...this.allowedTools, ...RELEASE_COMMANDS] : this.allowedTools), ...(useChrome ? CHROME_TOOLS : [])],
+      disallowedTools: t.releaseAuthorized ? ALWAYS_DENIED_TOOLS : DEFAULT_DENIED_TOOLS,
+      onSpawn: (c) => { attempt.child = c; },
+      onPreview: (url) => {
+        const target = localPreviewUrl(url);
+        if (target && t.status === 'running' && t.previewUrl !== target) {
+          t.previewUrl = target;
+          this.store.changed();
+        }
+      },
       onActivity: (items) => {
+        if (t.status !== 'running') return;
         t.activity = [...(t.activity ?? []), ...items].slice(-30);
         this.store.changed();
       },
     }, { role: 'worker', agentId: agent.id, taskId: t.id });
     this.running.delete(t.id);
+    if (t.status !== 'running') {
+      this.pumpAll();
+      return;
+    }
+    delete t.resumeAnswer;
     t.activity = t.activity?.slice(-10);
     t.costUsd += res.costUsd;
     if (res.sessionId) { t.sessionId = res.sessionId; t.sessionProvider = provider; }
-    if (t.status === 'cancelled') return;
-
     const out = res.structured;
-    if (res.ok && out) this.raiseQuestions(agent, t, out.questions);
-    if (!res.ok || !out) {
-      this.setStatus(t, 'failed', res.error ?? 'no structured output');
+    const valid = out && (out.status === 'needs_input'
+      ? typeof out.question === 'string' && !!out.question.trim()
+      : ['done', 'failed', 'continue'].includes(out.status) && typeof out.summary === 'string');
+    if (res.ok && valid) {
+      const preview = localPreviewUrl(out.previewUrl) ?? previewAnnouncement(res.text) ?? previewAnnouncement(out.summary);
+      if (preview) t.previewUrl = preview;
+      this.raiseQuestions(agent, t, out.questions);
+    }
+    if (!res.ok || !valid) {
+      this.setStatus(t, 'failed', res.error ?? 'Invalid worker response');
       this.reportFailure(agent, t, `${agent.name}'s task "${t.title}" failed: ${t.error}`);
     } else if (out.status === 'needs_input' && out.question) {
+      t.pendingQuestion = out.question.trim();
       this.setStatus(t, 'waiting_input');
-      // The Boss tries to answer first; only real owner decisions reach Akhil's Inbox.
-      void this.triage(agent, t, String(out.question));
+      void this.triage(agent, t, t.pendingQuestion!);
     } else if (out.status === 'failed') {
       this.setStatus(t, 'failed', out.summary);
       this.reportFailure(agent, t, `${agent.name}'s task "${t.title}" failed: ${out.summary}`);
@@ -792,7 +869,7 @@ export class Office {
       t.result = out.summary;
       let plan: Task[] = [];
       if (agent.kind === 'manager' && Array.isArray(out.subtasks)) {
-        plan = this.createBatch(out.subtasks.filter((s: any) => s.agentId !== agent.id), !!t.release, true);
+        plan = this.createBatch(out.subtasks.filter((s: any) => s?.agentId !== agent.id), !!t.releaseAuthorized, true);
         for (const p of plan) { p.plannedBy = agent.id; p.planId = t.planId ?? t.id; }
       }
       this.setStatus(t, 'done');
@@ -808,7 +885,7 @@ export class Office {
   private reportFailure(agent: Agent, t: Task, event: string): void {
     if (t.planId && !t.review && this.state.agents.some((a) => a.id === t.plannedBy)) {
       this.post('system', `${event}. ${this.agentName(t.plannedBy!)} will review the plan when the rest settles.`);
-    } else void this.askBoss(event, true, !!t.release);
+    } else void this.askBoss(event, true, !!t.releaseAuthorized);
   }
 
   /** Once every task of a manager's plan has settled, the manager checks what is done, routes what comes next, or reports the project complete. */
@@ -826,7 +903,7 @@ export class Office {
     // A wave that only applied Akhil's answers needs no follow-up review unless something went wrong.
     if (/^Apply (?:Akhil's )?answers/i.test(root?.title ?? '') && planned.every((x) => x.status === 'done')) return;
     const lines = planned.map((x) => `- ${this.agentName(x.agentId)} | ${x.status} | ${x.title}${x.result ? ` | result: ${clipText(x.result, 400)}` : ''}${x.error ? ` | problem: ${clipText(x.error, 200)}` : ''}`).join('\n');
-    const review = this.createTask(manager.id, `Review: ${root?.title ?? t.title}`, `You planned this work and the current wave of tasks has settled. Original goal:\n${clipText(root?.instructions ?? t.title, 1500)}\n\nWhere the plan stands:\n${lines}\n\nDecide:\n- If anything the goal needs is still missing, or a step failed or was cancelled, route the next steps to the right teammates as "subtasks" (a failed step: at most one fix). Subtasks that use another's output must list it in dependsOn.\n- Do not report "Project complete" while a teammate flagged a conflict between deliverables (copy vs code, docs vs policy) or a fixable defect: route each fix to the owner of that deliverable first (one fix round at most).\n- If a step needs Akhil, say what in your summary. Only real owner decisions (money, legal, credentials, approvals); never ask Akhil for something a teammate can do.${this.browserNote()}\n- If everything the goal needs is done, return no subtasks and start your summary with "Project complete:" followed by the outcome and where the files are.`, [], !!t.release);
+    const review = this.createTask(manager.id, `Review: ${root?.title ?? t.title}`, `You planned this work and the current wave of tasks has settled. Original goal:\n${clipText(root?.instructions ?? t.title, 1500)}\n\nWhere the plan stands:\n${lines}\n\nDecide:\n- If anything the goal needs is still missing, or a step failed or was cancelled, route the next steps to the right teammates as "subtasks" (a failed step: at most one fix). Subtasks that use another's output must list it in dependsOn.\n- Do not report "Project complete" while a teammate flagged a conflict between deliverables (copy vs code, docs vs policy) or a fixable defect: route each fix to the owner of that deliverable first (one fix round at most).\n- If a step needs Akhil, say what in your summary. Only real owner decisions (money, legal, credentials, approvals); never ask Akhil for something a teammate can do.${this.browserNote()}\n- If everything the goal needs is done, return no subtasks and start your summary with "Project complete:" followed by the outcome and where the files are.`, [], !!t.releaseAuthorized);
     if (finalReview) review.instructions += `\n\nFINAL REVIEW: earlier reviews already routed ${reviews.length} rounds of follow-up work. Do NOT return subtasks now. Start your summary with "Project complete:" (or "Project settled with open issues:" if something is still wrong) and list any remaining issues for Akhil briefly.`;
     review.review = true;
     review.planId = t.planId;
@@ -875,6 +952,7 @@ export class Office {
 
   /** Puts a blocked agent's question in Akhil's Inbox. */
   private escalate(agent: Agent, t: Task, q: string): void {
+    t.pendingQuestion = q;
     this.state.questions.push({ id: newId('q'), taskId: t.id, agentId: agent.id, text: q, status: 'open', createdAt: now() });
     this.post('boss', `❓ **${agent.name}** (${agent.title}) needs your input on "${t.title}":\n\n${q}\n\n_Answer it in the Inbox._`);
     this.store.changed();
@@ -882,7 +960,7 @@ export class Office {
 
   /** An owner-topic question (money, legal, credentials, approvals) that Akhil has not already answered in the same words. */
   private needsOwner(text: string): boolean {
-    return isOwnerTopic(text) && !this.state.questions.some((q) => q.status === 'answered' && !q.answeredBy && similar(q.text, text));
+    return isOwnerTopic(text) && !this.state.questions.some((q) => q.status === 'answered' && q.answer && !q.answeredBy && similar(q.text, text));
   }
 
   /** Names the agents that can drive Chrome, so nobody tells Akhil the team cannot test in a browser. */
@@ -895,7 +973,7 @@ export class Office {
   /** Settles a blocked agent's question: answer it, ask a teammate, or escalate to Akhil's Inbox. Repeats, owner decisions and runaway loops always go to Akhil. */
   private async triage(agent: Agent, t: Task, text: string): Promise<void> {
     const earlier = t.asked ?? [];
-    t.asked = [...earlier, text].slice(-20);
+    const questions = t.asked = [...earlier, text].slice(-20);
     if (earlier.some((e) => similar(e, text)) || (t.autoAnswers ?? 0) >= MAX_AUTO_ANSWERS) return this.escalate(agent, t, text);
     const handler = this.triager(t, agent);
     this.bossBusy++;
@@ -905,11 +983,14 @@ export class Office {
         .map((x) => `- ${this.agentName(x.agentId)} finished "${x.title}": ${clipText(x.result ?? '', PREREQ_RESULT_CAP)}`).join('\n');
       const context = `TASK ${agent.name} IS BLOCKED ON: ${t.title}\n${clipText(t.instructions, 1500)}\n${this.browserNote()}${prereq ? `\nPrerequisite results:\n${prereq}\n` : ''}${this.answeredNote(t)}`;
       const res = await this.triageCall(handler, `${this.snapshot(text)}\n\n${context}\n\n${agent.name} (${agent.title}) asks:\n${text}`, TRIAGE_SCHEMA);
-      if (t.status !== 'waiting_input') return; // cancelled or answered meanwhile
+      if (t.status !== 'waiting_input' || t.asked !== questions) return;
       const out = res.structured ?? {};
       const answer = String(out.answer ?? '').trim();
       const action = out.action ?? (answer ? 'answer' : 'escalate');
-      if (!res.ok || out.ownerDecision || action === 'escalate' || (action === 'answer' && (!answer || isDeferral(answer) || this.needsOwner(text)))) return this.escalate(agent, t, String(out.question ?? '').trim() || text);
+      const canAnswer = action === 'answer' && answer && !isDeferral(answer);
+      if (!res.ok || out.ownerDecision || this.needsOwner(text) || (!canAnswer && action !== 'ask_teammate')) {
+        return this.escalate(agent, t, String(out.question ?? '').trim() || text);
+      }
       t.autoAnswers = (t.autoAnswers ?? 0) + 1;
       const by = handler ? 'pm' : 'boss';
       const who = handler ? handler.name : 'The Boss';
@@ -917,15 +998,14 @@ export class Office {
         const mate = this.state.agents.find((a) => a.id === out.teammateId && a.id !== agent.id);
         const ask = String(out.teammateTask ?? '').trim();
         if (!mate || !ask) return this.escalate(agent, t, text);
-        t.pendingQuestion = text;
-        const h = this.createTask(mate.id, `Answer for ${agent.name}: ${clipText(text, 60)}`, `${agent.name} (${agent.title}) is blocked on "${t.title}" and asks:\n${text}\n\n${ask}\n\nReturn the answer itself as your summary: specific and usable as it stands.`, [], !!t.release);
+        const h = this.createTask(mate.id, `Answer for ${agent.name}: ${clipText(text, 60)}`, `${agent.name} (${agent.title}) is blocked on "${t.title}" and asks:\n${text}\n\n${ask}\n\nReturn the answer itself as your summary: specific and usable as it stands.`, [], !!t.releaseAuthorized);
         h.answerTo = t.id;
         this.post('boss', `🔎 ${who} asked **${mate.name}** for **${agent.name}**'s question on "${t.title}".`);
         return;
       }
       this.state.questions.push({ id: newId('q'), taskId: t.id, agentId: agent.id, text, answer, status: 'answered', answeredBy: by, createdAt: now() });
       this.post('boss', `💬 ${who} answered **${agent.name}**'s question on "${t.title}": ${clipText(answer, 300)}`);
-      void this.work(t, answer);
+      this.queueResume(t, answer);
     } finally {
       this.bossBusy--;
       this.store.changed();
@@ -943,10 +1023,10 @@ export class Office {
     const agent = this.state.agents.find((a) => a.id === w.agentId);
     if (!agent) return;
     const answer = h.status === 'done' ? String(h.result ?? '').trim() : '';
-    if (!answer) return this.escalate(agent, w, text);
+    if (!answer || this.needsOwner(text) || isDeferral(answer)) return this.escalate(agent, w, text);
     this.state.questions.push({ id: newId('q'), taskId: w.id, agentId: agent.id, text, answer, status: 'answered', answeredBy: 'pm', createdAt: now() });
     this.store.changed();
-    void this.work(w, answer);
+    this.queueResume(w, answer);
   }
 
   /** The manager (or the Boss) clears what it can from an agent's non-blocking list in one call; the rest lands in Akhil's Inbox. */
@@ -972,7 +1052,7 @@ export class Office {
     });
     if (cleared || asked) this.post('boss', `📥 **${agent.name}** raised ${items.length} item${items.length > 1 ? 's' : ''} (from "${t.title}"):${cleared ? ` ${handler ? handler.name : 'the Boss'} answered ${cleared};` : ''} ${asked} ${asked === 1 ? 'needs' : 'need'} you in your **Inbox**.`);
     if (cleared && followUp && handler && this.state.agents.some((a) => a.id === agent.id)) {
-      const f = this.createTask(agent.id, `Apply answers: ${t.title}`, followUp, [], !!t.release);
+      const f = this.createTask(agent.id, `Apply answers: ${t.title}`, followUp, [], !!t.releaseAuthorized);
       if (t.planId) { f.planId = t.planId; f.plannedBy = t.plannedBy; }
     }
     this.store.changed();
@@ -990,33 +1070,52 @@ export class Office {
     if (!q) throw new Error('question not found');
     if (q.status !== 'open') throw new Error('question already answered');
     if (!answer?.trim()) throw new Error('answer is required');
+    const t = q.taskId ? this.task(q.taskId) : undefined;
+    if (t?.status === 'waiting_input' && (!t.pendingQuestion || t.pendingQuestion === q.text)) {
+      const release = RELEASE_PREFIX.test(answer.trim());
+      const reply = answer.trim().replace(RELEASE_PREFIX, '').trim();
+      if (!reply) throw new Error('Release authorization needs an answer describing what to release.');
+      if (release) {
+        t.releaseAuthorized = true;
+        delete t.sessionId; // Restart with the authorization in the worker's instructions.
+      }
+      q.answer = reply;
+      q.status = 'answered';
+      this.queueResume(t, reply);
+      return;
+    }
     q.answer = answer.trim();
     q.status = 'answered';
     this.store.changed();
-    if (!q.taskId) {
-      this.queueAnswer(`Akhil answered your question "${q.text}":\n${q.answer}`, RELEASE_WORDS.test(q.answer));
-      return;
-    }
-    const t = this.task(q.taskId);
-    if (t.status === 'waiting_input') void this.work(t, q.answer);
-    else this.queueAnswer(`Akhil answered ${this.agentName(q.agentId)}'s question from task "${t.title}": "${q.text}"\nAnswer: ${q.answer}`, !!t.release || RELEASE_WORDS.test(q.answer), this.triager(t, { id: q.agentId } as Agent)?.id);
+    const event = t
+      ? `Akhil answered ${this.agentName(q.agentId)}'s question from task "${t.title}": "${q.text}"
+Answer: ${q.answer}`
+      : `Akhil answered your question "${q.text}":
+${q.answer}`;
+    this.queueAnswer(event, t ? this.triager(t, { id: q.agentId } as Agent)?.id : undefined);
   }
 
-  private pendingAnswers: { event: string; release: boolean; pm?: string }[] = [];
+  private queueResume(t: Task, answer: string): void {
+    delete t.pendingQuestion;
+    t.resumeAnswer = answer;
+    this.setStatus(t, 'queued');
+    this.pumpAll();
+  }
+
+  private pendingAnswers: { event: string; pm?: string }[] = [];
   private answerTimer?: ReturnType<typeof setTimeout>;
 
   /** Answers given within a few seconds of each other are handled together: one task for the Project Manager (who re-sequences the plan), or one Boss event when there is no manager. */
-  private queueAnswer(event: string, release: boolean, pm?: string): void {
-    this.pendingAnswers.push({ event, release, pm });
+  private queueAnswer(event: string, pm?: string): void {
+    this.pendingAnswers.push({ event, pm });
     clearTimeout(this.answerTimer);
     this.answerTimer = setTimeout(() => {
       const batch = this.pendingAnswers.splice(0);
       for (const pmId of new Set(batch.map((b) => b.pm))) {
         const mine = batch.filter((b) => b.pm === pmId);
         const text = mine.map((b) => b.event).join('\n\n');
-        const release = mine.some((b) => b.release);
-        if (pmId && this.state.agents.some((a) => a.id === pmId)) this.createTask(pmId, "Apply Akhil's answers", `Akhil answered these questions. Apply them: update the plan, and route follow-up work to the right teammates so nothing runs against stale work or repeats work already done. If nothing needs to change, say so in your summary.\n\n${text}`, [], release);
-        else void this.askBoss(text, true, release);
+        if (pmId && this.state.agents.some((a) => a.id === pmId)) this.createTask(pmId, "Apply Akhil's answers", `Akhil answered these questions. Apply them: update the plan, and route follow-up work to the right teammates so nothing runs against stale work or repeats work already done. If nothing needs to change, say so in your summary.\n\n${text}`);
+        else void this.askBoss(text, true);
       }
     }, answerBatchMs());
   }
@@ -1089,7 +1188,8 @@ ${agent.skills.length ? 'Use the pinned skills relevant to the task within the e
 Anything you need from Akhil goes to his app Inbox, never email, Gmail or chat: return status "needs_input" with "question" when you cannot continue without it, and list any other questions or to-dos for him in "questions" (any number, one item each; they do not stop you finishing). If the task is to compile or raise questions for Akhil, do it by returning them in "questions" and finish with status "done".
 You cannot message the Boss or teammates, and anything you return as a question goes to Akhil personally. So ask him only for decisions that are really his. If you need a teammate's output, look for it in the workspace files; if it is not there, make a reasonable assumption, say so in your summary, and finish (or return status "failed" naming the teammate task that must run first). Never repeat a question Akhil has answered, and if his answer is imperfect, proceed with your best judgement.
 Never ask Akhil for tool permissions: if a tool is blocked, work around it or report status "failed" saying what was blocked. Only ask Akhil for product decisions.
-To run a dev server, start it in the background (nohup <cmd> > /tmp/dev.log 2>&1 &), check it with curl, and stop it with kill when done; never run one in the foreground, it would hang your task. Never use rm: to delete a file, move it into a .trash/ folder in the workspace (mkdir -p .trash && mv file .trash/).${t.release ? ' This is a RELEASE task requested by Akhil: you may deploy and publish as the task needs.' : ' This is not a release task: do not deploy or publish.'}
+To run a dev server, start it in the background (nohup <cmd> > /tmp/dev.log 2>&1 &), check it with curl, and stop it with kill when done; never run one in the foreground, it would hang your task. Never use rm: to delete a file, move it into a .trash/ folder in the workspace (mkdir -p .trash && mv file .trash/).${t.releaseAuthorized ? ' This is a RELEASE task requested by Akhil: you may deploy and publish as the task needs.' : ' This is not a release task: do not deploy or publish.'}
+When Akhil asks to run an app or open a preview, start its normal development server on an available loopback port other than 3000. Run it in the background, verify the actual URL responds, then emit one plain assistant text line in the form OFFICE_PREVIEW: http://127.0.0.1:PORT (use the actual URL). Include that URL in previewUrl in your final result. Leave this requested server running so Akhil can watch changes. Never use an external URL or include credentials in a preview URL.
 Do the work yourself, stay within your role, and be concise in reports.
 Work in as few turns as possible: make independent tool calls together in one turn (e.g. read several files at once), write files in full rather than in many small edits, don't re-read files you just wrote, and skip verification beyond what the task needs.`;
   }

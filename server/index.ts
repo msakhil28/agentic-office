@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +23,8 @@ const lanInterface = process.env.OFFICE_LAN_INTERFACE;
 const lanAddress = lanInterface && networkInterfaces()[lanInterface]?.find((address) => address.family === 'IPv4' && !address.internal);
 let accessUrl = localUrl;
 const dataDir = process.env.OFFICE_DATA || join(root, 'data');
-const gate = new PinGate(process.env.OFFICE_PIN || '1234', dataDir);
+const pin = process.env.OFFICE_PIN || '1234';
+const gate = new PinGate(pin, dataDir);
 const workspace = process.env.OFFICE_WORKSPACE || join(root, 'workspace');
 
 const azureStore = new AzureStore(dataDir);
@@ -60,15 +62,16 @@ function json(res: ServerResponse, code: number, data: unknown) {
   res.end(JSON.stringify(data));
 }
 
-async function handleRequest(req: IncomingMessage, res: ServerResponse) {
-  const url = new URL(req.url ?? '/', 'http://x');
-  const path = url.pathname;
+async function handleRequest(req: IncomingMessage, res: ServerResponse, secure = false) {
   try {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const path = url.pathname;
+    res.setHeader('Content-Security-Policy', 'frame-ancestors none; frame-src http://preview.localhost:* https://preview.localhost:*');
     if (path === '/api/unlock' && req.method === 'POST') {
       const origin = req.headers.origin;
       if (origin && new URL(origin).host !== req.headers.host) return json(res, 403, { error: 'forbidden origin' });
       const r = gate.attempt(req.socket.remoteAddress ?? '', (await body(req)).pin);
-      if (r.ok) { res.setHeader('set-cookie', gate.cookieHeader()); return json(res, 200, { ok: true }); }
+      if (r.ok) { res.setHeader('set-cookie', gate.cookieHeader(secure)); return json(res, 200, { ok: true }); }
       return json(res, r.retryAfterSec ? 429 : 401, r);
     }
     if (!gate.isUnlocked(req.headers.cookie)) {
@@ -96,9 +99,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
       if (req.method === 'POST' && path === '/api/sessions') return json(res, 201, sessions.create(await body(req)));
       let sessionMatch: RegExpMatchArray | null;
       if (req.method === 'POST' && (sessionMatch = path.match(/^\/api\/sessions\/([\w-]+)\/select$/))) {
-        const selectedId = sessionMatch[1];
-        sessions.get(selectedId);
-        return json(res, 200, sessions.list().find((s) => s.id === selectedId));
+        return json(res, 200, sessions.select(sessionMatch[1]));
       }
       if (req.method === 'GET' && path === '/api/azure') return json(res, 200, azureStore.public());
       if (req.method === 'POST' && path === '/api/azure') return json(res, 200, azureStore.set(await body(req)));
@@ -125,8 +126,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
       if (req.method === 'POST' && path === '/api/workspace') return json(res, 200, { path: office.setWorkspace((await body(req)).path) });
       if (req.method === 'POST' && path === '/api/chat') {
         const { text } = await body(req);
-        if (!String(text ?? '').trim()) return json(res, 400, { error: 'text required' });
-        void office.chat(String(text));
+        if (typeof text !== 'string' || !text.trim() || text.trim().toLowerCase() === '/release') {
+          return json(res, 400, { error: 'A task description is required.' });
+        }
+        void office.chat(text).catch((error) => console.error('Chat failed:', error));
         return json(res, 202, { ok: true });
       }
       if (req.method === 'POST' && path === '/api/agents') return json(res, 201, office.hire(await body(req)));
@@ -136,6 +139,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse) {
         return json(res, 201, { ok: true });
       }
       let m;
+      if (req.method === 'POST' && (m = path.match(/^\/api\/tasks\/([\w-]+)\/preview-feedback$/))) {
+        if (secure) return json(res, 403, { error: 'Preview feedback is available on the computer running Office.' });
+        return json(res, 201, office.queuePreviewFeedback(m[1], await body(req)));
+      }
       if (req.method === 'PATCH' && (m = path.match(/^\/api\/agents\/([\w-]+)$/))) {
         const id: string = m[1], b = await body(req);
         if (b.skills !== undefined) office.setAgentSkills(id, b.skills);
@@ -184,12 +191,23 @@ createServer(handleRequest).listen(PORT, HOST, () => {
     if (lanInterface) console.warn(`No IPv4 address on ${lanInterface}. Wi-Fi access is unavailable.`);
     return;
   }
-  const lanServer = createServer(handleRequest);
-  lanServer.on('error', (error) => console.warn(`Wi-Fi access is unavailable: ${error.message}`));
-  lanServer.listen(PORT, lanAddress.address, () => {
-    accessUrl = `http://${lanAddress.address}:${PORT}/`;
-    console.log(`On your phone (same Wi-Fi): ${accessUrl}`);
-  });
+  const certFile = process.env.OFFICE_LAN_TLS_CERT;
+  const keyFile = process.env.OFFICE_LAN_TLS_KEY;
+  if (pin === '1234' || !certFile || !keyFile) {
+    console.warn('Wi-Fi access requires a non-default OFFICE_PIN, OFFICE_LAN_TLS_CERT and OFFICE_LAN_TLS_KEY.');
+    return;
+  }
+  try {
+    const lanServer = createHttpsServer({ cert: readFileSync(certFile), key: readFileSync(keyFile) },
+      (req, res) => void handleRequest(req, res, true));
+    lanServer.on('error', (error) => console.warn(`Wi-Fi access is unavailable: ${error.message}`));
+    lanServer.listen(PORT, lanAddress.address, () => {
+      accessUrl = `https://${lanAddress.address}:${PORT}/`;
+      console.log(`On your phone (same Wi-Fi): ${accessUrl}`);
+    });
+  } catch (error) {
+    console.warn('Wi-Fi access is unavailable:', error instanceof Error ? error.message : error);
+  }
 });
 process.on('SIGINT', () => {
   sessions.flush();

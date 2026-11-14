@@ -6,6 +6,7 @@ import type { RunOptions, RunResult } from './claude.ts';
 import type { ActivityItem } from './types.ts';
 import { PROJECT_MEMORY } from './office.ts';
 import { azureBaseUrl } from './azure.ts';
+import { previewAnnouncement } from './preview.ts';
 
 export const CODEX_RULES = `# Agent Office command restrictions. Codex loads project rules in trusted workspaces.
 prefix_rule(pattern = ["rm"], decision = "forbidden", justification = "Do not delete files; move them into .trash/ instead.")
@@ -105,7 +106,11 @@ export function runCodex(o: RunOptions): Promise<RunResult> {
         outputTokens = ev.usage?.output_tokens ?? outputTokens;
         cacheReadTokens = ev.usage?.cached_input_tokens ?? cacheReadTokens;
       }
-      if (ev.type === 'item.completed' && ev.item?.type === 'agent_message') text = ev.item.text ?? text;
+      if (ev.type === 'item.completed' && ev.item?.type === 'agent_message') {
+        text = ev.item.text ?? text;
+        const url = previewAnnouncement(text);
+        if (url) o.onPreview?.(url);
+      }
       if ((ev.type === 'item.started' || ev.type === 'item.completed') && ev.item) {
         const item = ev.item;
         const detail = item.command ?? item.text ?? item.query ?? '';
@@ -123,6 +128,7 @@ export function runCodex(o: RunOptions): Promise<RunResult> {
       while ((i = stdout.indexOf('\n')) >= 0) { onLine(stdout.slice(0, i)); stdout = stdout.slice(i + 1); }
     });
     child.stderr?.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000); });
+    child.stdin?.on('error', (err) => { stderr = (stderr + err.message).slice(-4000); });
     child.on('error', (e) => finish({ ok: false, error: e.message, costUsd: 0 }));
     child.on('close', (code, signal) => {
       onLine(stdout);

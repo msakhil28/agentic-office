@@ -41,8 +41,8 @@
   /* pixel office scene: a 3/4 top-down floor plan (boss office | open-plan cubicles | lounge) */
   .office { --wt:#f3e3c7; --wf:#c9a476; position:relative; flex:none; isolation:isolate; margin-bottom:18px; border:2px solid var(--dark); border-radius:14px; overflow:hidden; box-shadow:3px 3px 0 var(--dark); background:#dcbd8c; }
   .office svg { image-rendering:pixelated; shape-rendering:crispEdges; }
-  .office.o3 { background:#2a2438; } .office.o3::after { display:none; }
-  .o3slot { height:clamp(320px, 48vh, 520px); } .o3load { height:100%; display:grid; place-items:center; color:#ffe9b8; font:700 11px var(--mono); letter-spacing:.12em; }
+  .office.o3::after { display:none; }
+  .o3slot { height:clamp(320px, 48vh, 520px); } .o3load { height:100%; display:grid; place-items:center; color:var(--mute); font:700 11px var(--mono); letter-spacing:.12em; }
   .o3view { position:relative; width:100%; height:100%; overflow:hidden; touch-action:pan-y; } .o3view canvas { display:block; width:100%; height:100%; cursor:grab; }
   .net { background:#0b0f1a; border-radius:12px; padding:8px; } .net svg { width:100%; height:auto; max-height:70vh; display:block; }
   .net .lk { fill:none; stroke-width:1.5; opacity:.28; } .net .lk.on { opacity:.95; stroke-width:2.5; stroke-dasharray:6 8; animation:netflow 0.8s linear infinite; filter:drop-shadow(0 0 4px currentColor); }
@@ -58,6 +58,47 @@
   .o3tag.away .bub:not(.say) { display:none; }
   .o3ctl { position:absolute; right:10px; bottom:10px; display:flex; gap:6px; } .o3ctl button { font:700 12px var(--mono); width:28px; height:28px; background:var(--card); border:2px solid var(--dark); border-radius:6px; box-shadow:2px 2px 0 var(--dark); cursor:pointer; }
   .o3hint { position:absolute; left:10px; bottom:12px; color:#fffdf8; font:10px var(--mono); opacity:.75; text-shadow:0 1px 2px #000; pointer-events:none; }
+  /* Architectural office viewer */
+  .office.o3 { border:1px solid var(--dark); border-radius:22px; background:var(--bg); box-shadow:2px 3px 0 var(--dark); }
+  .o3slot { height:clamp(440px, 65vh, 760px); }
+  .o3view { background:var(--bg); font-family:var(--sans); }
+  .o3view canvas { outline:none; }
+  .o3top { position:absolute; inset:22px 22px auto; display:flex; justify-content:space-between; align-items:center; pointer-events:none; gap:12px; }
+  .o3identity { display:flex; flex-direction:column; gap:5px; color:var(--ink); padding:7px 10px; border-radius:10px; background:color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter:blur(12px); }
+  .o3eyebrow { font:600 9px var(--mono); letter-spacing:.14em; color:var(--mute); }
+  .o3identity strong { font:500 27px var(--sans); letter-spacing:-1px; display:flex; align-items:center; gap:12px; }
+  .o3live { font:700 8px var(--mono); letter-spacing:.1em; border:1px solid var(--line); border-radius:20px; padding:4px 7px; color:var(--ok); background:var(--card); }
+  .o3live::before { content:''; display:inline-block; width:5px; height:5px; border-radius:50%; background:var(--ok); margin-right:5px; }
+  .o3tools { display:flex; gap:7px; pointer-events:auto; padding-right:49px; }
+  .o3tools button,.o3ctl button { display:grid; place-items:center; background:var(--card); border:1px solid var(--line); border-radius:10px; width:34px; height:34px; box-shadow:none; color:var(--ink); font:500 19px var(--sans); cursor:pointer; }
+  .o3ctl button[data-z="plan"] { width:45px; font:600 11px var(--sans); }
+  .o3select select { max-width:150px; height:34px; padding:0 25px 0 10px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink); font:600 11px var(--mono); cursor:pointer; }
+  .o3tools button:hover,.o3ctl button:hover,.o3select select:hover { border-color:var(--acc); }
+  .o3tools button[aria-pressed="true"] { background:var(--accbg); border-color:var(--acc); }
+  .o3tools button:focus-visible,.o3ctl button:focus-visible,.o3select select:focus-visible { outline:2px solid var(--warn); outline-offset:2px; }
+  .o3bottom { position:absolute; inset:auto 20px 17px; display:flex; align-items:center; justify-content:space-between; gap:12px; pointer-events:none; }
+  .o3ctl { margin-left:auto; position:static; display:flex; gap:5px; pointer-events:auto; }
+  .o3hint { position:static; color:var(--mute); background:var(--bg); border-radius:6px; padding:4px 7px; font:11px var(--sans); text-shadow:none; opacity:1; }
+  .o3hint span { margin:0 7px; color:var(--warn); }
+  .office.o3 .sign { top:auto; bottom:64px; left:22px; transform:none; background:var(--accbg); color:var(--ink); border:1px solid var(--line); padding:6px 9px; border-radius:7px; box-shadow:none; font:700 9px var(--mono); letter-spacing:.05em; }
+  .office.o3 .hide { top:30px; right:19px; border:0; border-radius:6px; padding:5px; background:transparent; color:var(--mute); font:500 11px var(--sans); }
+  .office.o3 .hide:hover { background:var(--accbg); color:var(--ink); }
+  button.o3tag { background:none; border:0; padding:0; font:inherit; box-shadow:none; }
+  .o3tag .pl { display:flex; align-items:center; gap:4px; background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:3px 6px; box-shadow:0 2px 5px color-mix(in srgb, var(--dark) 15%, transparent); font:600 10px var(--sans); }
+  .o3tag:hover .pl,.o3tag:focus-visible .pl { background:var(--accbg); border-color:var(--warn); }
+  .o3dot { width:5px; height:5px; border-radius:50%; background:var(--idle); }
+  .o3tag.on .o3dot { background:var(--ok); }
+  .o3tag.ask .o3dot { background:var(--warn); }
+  .o3tag .bub { max-width:150px; font:10px var(--sans); border-radius:6px; }
+  .o3tag.idle .bub { color:var(--ink); background:var(--card); text-shadow:none; }
+  .o3tag.idle .bub span { animation:none; }
+  .office.o3:has(.o3expanded) { isolation:auto; overflow:visible; z-index:1000; }
+  .o3view.o3expanded { position:fixed; inset:16px; width:auto; height:auto; z-index:1000; border:1px solid var(--line); border-radius:20px; box-shadow:0 0 0 30px var(--bg); }
+  .o3expanded .o3tools { padding-right:0; }
+  .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  @media(max-width:760px) { .office.o3 .o3slot { height:clamp(430px, 82vw, 600px); } .o3top { inset:18px 14px auto; } .o3identity strong { font-size:22px; } .o3eyebrow { font-size:8px; } .o3tools { padding-right:40px; } .o3select select { max-width:125px; } .o3live { display:none; } .o3tag .pl { font-size:9px; padding:2px 4px; } }
+  @media(max-width:440px) { .o3eyebrow { display:none; } .o3identity strong { font-size:16px; } .o3select select { max-width:105px; font-size:10px; } }
+  @media(prefers-reduced-motion:reduce) { .o3tag .bub,.o3tag .bub span { animation:none!important; } }
   .office::after { content:''; position:absolute; inset:0; z-index:40; pointer-events:none; background:radial-gradient(120% 80% at 50% 0, rgba(255,244,214,.22), transparent 60%); box-shadow:inset 0 0 60px rgba(60,30,10,.25); }
   .office .wall { position:absolute; z-index:5; inset:0 0 auto 0; height:60px; background:linear-gradient(#e2c79f, transparent 12px), repeating-linear-gradient(90deg,#f3e3c7 0 39px,#e9d4b2 39px 40px); border-bottom:4px solid #6e4526; box-shadow:0 -6px 0 #b9824c inset, 0 5px 8px rgba(60,30,10,.3); }
   .office .wall svg { position:absolute; filter:drop-shadow(2px 2px 0 rgba(60,30,10,.22)); }
@@ -318,6 +359,7 @@
   .prow { display:flex; gap:8px; align-items:center; padding:5px 0; border-top:1px solid rgba(128,128,128,.2); font-size:13px; } .prow .av { width:20px; height:24px; flex:none; } .prow .t { flex:1; min-width:0; }
   .banner { background:#ffe9b8; border:1px solid var(--warn); border-radius:12px; padding:8px 14px; margin:0 0 10px; font-size:13px; }
 </style>
+<link rel="stylesheet" href="preview.css">
 </head>
 <body>
 <header>
@@ -328,9 +370,36 @@
   <nav id="nav" aria-label="Main navigation"><div class="nav-head"><span>Navigate</span><button onclick="closeNav()" aria-label="Close navigation">✕</button></div><div id="navItems"></div></nav>
   <button id="session" onclick="openSessions()" title="Switch or create a session"></button>
   <button id="ws" onclick="openWs()" title="Folder the agents work in"></button>
+  <button class="s" id="preview-toggle" aria-controls="app-preview" aria-expanded="false">Preview</button>
   <div id="usage" title="Usage recorded by this app. Click for details"></div>
 </header>
+<div id="office-shell">
 <main id="main"></main>
+<aside id="app-preview" aria-label="App preview" hidden>
+  <div class="preview-header">
+    <div class="preview-heading"><h2>App preview</h2><button class="s" type="button" data-action="close" aria-label="Close preview">Close</button></div>
+    <select aria-label="Agent preview" hidden></select>
+    <p class="preview-address"></p>
+  </div>
+  <p class="preview-empty">Ask an agent to run its app locally and open a preview.</p>
+  <div class="preview-toolbar" hidden>
+    <button class="s" type="button" data-action="reload">Reload</button>
+    <button class="s" type="button" data-action="draw" aria-pressed="false">Draw</button>
+    <button class="s" type="button" data-action="undo" disabled>Undo</button>
+    <button class="s" type="button" data-action="clear" disabled>Clear</button>
+    <a target="_blank" rel="noopener noreferrer">Open in tab</a>
+  </div>
+  <div class="preview-stage" hidden>
+    <iframe title="Local app" sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer"></iframe>
+    <canvas aria-hidden="true"></canvas>
+  </div>
+  <form class="preview-form" hidden>
+    <label for="preview-note">What should change?</label>
+    <textarea id="preview-note" rows="2" maxlength="2000" required placeholder="Describe the screen and what you marked"></textarea>
+    <div class="row"><span class="preview-status" role="status"></span><button class="b" type="submit">Send feedback</button></div>
+  </form>
+</aside>
+</div>
 <script>
 let ws = null, wsMode = 'change'; // folder picker state
 const tabs = ['Boss', 'Projects', 'Live', 'Network', 'Memory', 'Files', 'Team', 'Tasks', 'Usage', 'Inbox', 'Skills', 'Settings'];
@@ -382,6 +451,7 @@ function md(src) {
     if (/^\s*\d+[.)]\s+/.test(l)) { list(/^\s*\d+[.)]\s+(.*)/, 'ol'); continue; }
     const para = [];
     while (i < lines.length && lines[i].trim() && !/^\s*([-*•]\s|\d+[.)]\s|#{1,6}\s|```)/.test(lines[i]) && !(lines[i].includes('|') && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? ''))) para.push(lines[i++]);
+    if (!para.length) para.push(lines[i++]);
     out.push(`<p>${para.map(inline).join('<br>')}</p>`);
   }
   return out.join('');
@@ -529,6 +599,7 @@ function applySort(table) {
   keyed.forEach(([, r]) => r.parentNode.appendChild(r));
 }
 function render() {
+  window.OfficePreview?.sync(S.activeSessionId === sessionId ? sessionId : null, S.tasks, S.agents);
   if ((tab === 'Team' || tab === 'Settings') && !modelCatalog && !modelsLoading) queueMicrotask(() => loadModels());
   if (tab === 'Memory' && !MEM.loading && Date.now() - MEM.at > 4000) queueMicrotask(() => loadMemory());
   if ((tab === 'Team' || tab === 'Skills') && !skills && !skillsLoading) queueMicrotask(() => loadSkills());
@@ -537,7 +608,10 @@ function render() {
   $('#ws').innerHTML = icon('folder') + ' ' + esc(S.workspace ? S.workspace.split('/').filter(Boolean).pop() || '/' : '…');
   $('#ws').title = 'Workspace: ' + (S.workspace ?? '') + ' (click to change)';
   $('#usage').innerHTML = usageHtml();
-  if (S.workspace !== F.ws) { F = { dir: '', entries: null, file: null, view: null, err: '', raw: false, ws: S.workspace, dirty: true }; }
+  if (S.workspace !== F.ws || sessionId !== F.session) {
+    F = { dir: '', entries: null, file: null, view: null, err: '', raw: false, ws: S.workspace, session: sessionId, dirty: true };
+    MEM = { files: null, at: 0, loading: false };
+  }
   const open = S.questions.filter((q) => q.status === 'open').length;
   document.title = (open ? `(${open}) ` : '') + "Agentic office";
   $('#navItems').innerHTML = tabs.map((t) => `<button class="${t === tab ? 'on' : ''}" onclick="go('${t}')">${t}${t === 'Inbox' && open ? `<span class="badge">${open}</span>` : ''}</button>`).join('');
@@ -607,8 +681,10 @@ function scheduleFilesRefresh() {
   if (filesTimer) return;
   filesTimer = setTimeout(async () => {
     filesTimer = null; if (tab !== 'Files') return;
+    const state = F, dir = F.dir, request = dirRequest;
     try {
-      const j = await fget('/api/files?path=' + encodeURIComponent(F.dir || ''));
+      const j = await fget('/api/files?path=' + encodeURIComponent(dir || ''));
+      if (F !== state || dir !== F.dir || request !== dirRequest) return;
       const sig = JSON.stringify(j.entries.map((e) => [e.name, e.size, e.mtime]));
       if (sig !== F.sig) { F.sig = sig; F.entries = j.entries; F.git = j.git || null; renderFiles(); }
     } catch {}
@@ -632,12 +708,16 @@ function go(t) { closeNav(); tab = t; if (t === 'Files') F.dirty = true; locatio
 let skillsLoading = false;
 let MEM = { files: null, at: 0, loading: false };
 async function loadMemory() {
-  if (MEM.loading) return; MEM.loading = true;
+  const state = MEM;
+  if (state.loading) return;
+  state.loading = true;
   try {
     const get = async (p) => { try { const r = await fetch(sessionUrl('/api/file?path=' + encodeURIComponent(p))); return r.ok ? await r.json() : null; } catch { return null; } };
-    MEM.files = { memory: await get('MEMORY.md'), rules: await get('CLAUDE.md') }; MEM.at = Date.now();
-  } finally { MEM.loading = false; }
-  render();
+    const [memory, rules] = await Promise.all([get('MEMORY.md'), get('CLAUDE.md')]);
+    state.files = { memory, rules };
+    state.at = Date.now();
+  } finally { state.loading = false; }
+  if (MEM === state) render();
 }
 async function loadSkills() { if (skillsLoading) return; skillsLoading = true; try { skills = await (await fetch(sessionUrl('/api/skills'))).json(); } finally { skillsLoading = false; } render(); }
 function skillsCell(a) {
@@ -1081,18 +1161,38 @@ async function fget(url) {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
+let dirRequest = 0, fileRequest = 0;
 async function loadDir(path) {
-  try { const j = await fget('/api/files?path=' + encodeURIComponent(path || '')); F.dir = j.path; F.entries = j.entries; F.git = j.git || null; F.err = ''; }
-  catch (e) { F.err = e.message; F.entries = F.entries || []; }
+  const state = F, request = ++dirRequest;
+  try {
+    const j = await fget('/api/files?path=' + encodeURIComponent(path || ''));
+    if (F !== state || request !== dirRequest) return;
+    F.dir = j.path; F.entries = j.entries; F.git = j.git || null; F.err = '';
+  } catch (e) {
+    if (F !== state || request !== dirRequest) return;
+    F.err = e.message; F.entries = F.entries || [];
+  }
   renderFiles();
 }
 async function openFile(path) {
+  const state = F, request = ++fileRequest;
   F.file = path; F.view = null; F.err = ''; renderFiles();
-  try { F.view = await fget('/api/file?path=' + encodeURIComponent(path)); } catch (e) { F.err = e.message; }
+  try {
+    const view = await fget('/api/file?path=' + encodeURIComponent(path));
+    if (F !== state || request !== fileRequest) return;
+    F.view = view;
+  } catch (e) {
+    if (F !== state || request !== fileRequest) return;
+    F.err = e.message;
+  }
   renderFiles();
 }
-function closeFile() { F.file = null; F.view = null; F.err = ''; renderFiles(); }
-async function refreshFiles() { const f = F.file; await loadDir(F.dir); if (f) await openFile(f); }
+function closeFile() { fileRequest++; F.file = null; F.view = null; F.err = ''; renderFiles(); }
+async function refreshFiles() {
+  const state = F, request = fileRequest;
+  await loadDir(F.dir);
+  if (F === state && request === fileRequest && F.file) await openFile(F.file);
+}
 async function send() {
   const text = (drafts.chatIn || '').trim(); if (!text) return;
   drafts.chatIn = ''; render();
@@ -1181,6 +1281,7 @@ function connectEvents() {
 function switchSession(id) {
   if (id === sessionId) return closeWs();
   sessionId = id;
+  window.OfficePreview?.sync(null, [], []);
   try { sessionStorage.setItem('officeSessionId', id); } catch {}
   for (const k of Object.keys(drafts)) delete drafts[k];
   F.dirty = true;
@@ -1194,6 +1295,7 @@ if (tab === 'Settings') loadModels();
 $('#logo').innerHTML = icon('office');
 render();
 </script>
+<script type="module" src="preview.js"></script>
 <script type="module" src="office3d.js" onerror="office3dFailed = true; render()"></script>
 </body>
 </html>

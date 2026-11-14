@@ -27,8 +27,8 @@ export class PinGate {
     this.token = createHmac('sha256', readFileSync(file, 'utf8').trim()).update('pin:' + pin).digest('hex');
   }
 
-  cookieHeader(): string {
-    return `${COOKIE}=${this.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000`;
+  cookieHeader(secure = false): string {
+    return `${COOKIE}=${this.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000${secure ? '; Secure' : ''}`;
   }
 
   isUnlocked(cookieHeader: string | undefined): boolean {

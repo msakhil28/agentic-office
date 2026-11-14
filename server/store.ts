@@ -53,8 +53,18 @@ export class Store {
 export function migrate(s: OfficeState): OfficeState {
   s.settings = { ...DEFAULT_SETTINGS, ...s.settings };
   if (!['claude', 'openai', 'azure', 'gemini'].includes(s.settings.provider)) s.settings.provider = 'claude';
-  for (const a of s.agents) a.kind ??= 'worker';
-  for (const t of s.tasks) t.dependsOn ??= [];
+  for (const a of s.agents) {
+    a.kind ??= 'worker';
+    if (!Array.isArray(a.skills)) a.skills = [];
+  }
+  for (const t of s.tasks) {
+    t.dependsOn ??= [];
+    if ('release' in t) {
+      // Older versions inferred release permission from keywords in ordinary messages.
+      if (t.release && !t.releaseAuthorized) delete t.sessionId;
+      delete t.release;
+    }
+  }
   const old: Partial<OfficeState['usage']> = s.usage ?? {};
   s.usage = { calls: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, byDay: {}, ...old };
   return s;
