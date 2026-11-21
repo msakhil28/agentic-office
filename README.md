@@ -40,7 +40,7 @@ npm start
 | **Projects** | One card per goal the Project Manager planned: progress bar, cost, each step with its owner and status, and the manager's final report. |
 | **Live** | One card per agent. Working agents show their task, a running timer and a live feed (files read/written, commands, notes). Idle agents show their last result; agents with waiting work show "queued" with what they wait on. Tool names are shown readably (e.g. "Chrome · javascript tool"). |
 | **Network** | Neural-style map: the Boss in the centre, agents around it. Glowing moving lines are work in flight; faint lines are past delegations and handoffs (Boss or manager to agent, agent to agent, answers back). |
-| **Memory** | What is in the shared memory: the workspace `MEMORY.md` (durable facts agents read and append to) and the `CLAUDE.md` project rules. Refreshes when you open the tab. |
+| **Memory** | Read-only view of the shared memory: the workspace `MEMORY.md`, the topic files in `memory/`, each agent's private notes in `memory/agents/`, and the `CLAUDE.md` project rules. **Archive older facts** moves `MEMORY.md` bullets beyond the newest 2,000 characters into `memory/archive.md` after a confirm (moved, never deleted; an archive heading records the date). Refreshes when you open the tab. |
 | **Files** | Read-only browser for the workspace (text, rendered Markdown, images). Can't leave the workspace folder. The list refreshes itself while agents work and marks files changed in the last 2 minutes as **new**. **Open** / **Run in browser** opens the file in your computer's default app (HTML opens in your browser) and **Reveal** shows it in Finder; both work only from the computer running the office and only for plain document types. Folders that are git repos show a badge (branch, ↑ahead ↓behind, changed count), and a Git card lists the changed files when you're inside a repo. |
 | **Team** | Hire and fire agents (title, job, team). Pick a model for the Boss and for each agent. Pin skills to agents. |
 | **Tasks** | Every delegated task with status, a collapsible result and cost. Filter by Active, Needs you, Done or Failed. Each agent runs one task at a time. |
@@ -98,7 +98,8 @@ Idle agents get up now and then and walk the corridor, through the doors, to a c
 | Storage | The original office is `data/office.json`. Other sessions are in `data/sessions/`. |
 | Workspace | The folder button picks where agents work, and the choice is saved. Running tasks finish in the folder they started in; new and queued tasks use the new folder. |
 | Conventions | New workspaces get a `CLAUDE.md` of shared conventions, unless `CLAUDE.md` or `AGENTS.md` already exists. |
-| Shared memory | Every workspace gets a `MEMORY.md`. Its newest ~2,000 characters go into each worker's prompt, and agents append short bullets for durable facts (decisions, URLs, commands, "don't do X"). Edit it any time; it's a plain file, so it also shows in the Files tab. |
+| Shared memory | Every workspace gets a `MEMORY.md` (the index and recent facts) and a `memory/` folder. The newest ~2,000 characters of `MEMORY.md` go into every task prompt on all three providers, and agents append short bullets for durable facts (decisions, URLs, commands, "don't do X"). Older or topic-specific facts go in `memory/<topic>.md` (e.g. `decisions.md`, `commands.md`). Each task also gets the best-matching topic bullets or sections, up to ~1,500 characters, labelled with their file: they are scored by keyword overlap with the task title and instructions (lowercase, stopwords and words under 3 letters ignored; rarer words count more, and with 4+ entries a word found in more than half of them is ignored; no embeddings), and entries already in the `MEMORY.md` tail are skipped. The office marks the `memory/` folder it creates with a `.office-memory` file and only reads a marked folder, so a project's own unrelated `memory/` folder never ends up in prompts. All plain files, so they show in the Files tab. |
+| Agent notes | Each agent has a private file `memory/agents/<agent-id>.md`, created on its first task. Its newest ~1,000 characters go into that agent's prompt only; they are never put in another agent's prompt (agents share the workspace, so this is not access control). `memory/agents/` has its own `.gitignore`, so notes stay out of git. Agents are told to put role-specific learnings there and team-wide facts in `MEMORY.md`. Notes are keyed by agent id, and firing an agent moves its file to `.trash/`, so a later hire with the same name starts clean. |
 
 ## Models and providers
 
@@ -198,6 +199,7 @@ npm run typecheck
 | `server/index.ts` | HTTP server, JSON API (`/api/*`), live updates (`/api/events`), static files. |
 | `server/auth.ts`, `public/unlock.html` | Access-code gate: code page, signed cookie, lockout after wrong guesses. |
 | `server/office.ts` | Boss routing, tasks, dependencies, agents, Inbox. |
+| `server/memory.ts` | Topic-memory retrieval, per-agent notes and `MEMORY.md` archiving. |
 | `server/claude.ts`, `server/codex.ts` | Runners for each CLI. |
 | `server/sessions.ts`, `server/store.ts` | Sessions and saved state. |
 | `server/files.ts`, `server/skills.ts`, `server/models.ts` | Workspace browser, skills, model lists. |

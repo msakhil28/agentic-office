@@ -636,9 +636,20 @@ async function loadMemory() {
   if (MEM.loading) return; MEM.loading = true;
   try {
     const get = async (p) => { try { const r = await fetch(sessionUrl('/api/file?path=' + encodeURIComponent(p))); return r.ok ? await r.json() : null; } catch { return null; } };
-    MEM.files = { memory: await get('MEMORY.md'), rules: await get('CLAUDE.md') }; MEM.at = Date.now();
+    const list = async (p) => { try { const r = await fetch(sessionUrl('/api/files?path=' + encodeURIComponent(p))); return r.ok ? (await r.json()).entries.filter((e) => e.type === 'file' && /\.md$/i.test(e.name)) : []; } catch { return []; } };
+    const load = async (dir) => Promise.all((await list(dir)).map(async (e) => ({ name: e.name, file: await get(dir + '/' + e.name) })));
+    MEM.files = { memory: await get('MEMORY.md'), rules: await get('CLAUDE.md'), topics: await load('memory'), notes: await load('memory/agents') }; MEM.at = Date.now();
   } finally { MEM.loading = false; }
   render();
+}
+async function archiveMemory() {
+  if (!confirm('Move MEMORY.md bullets beyond the newest 2,000 characters into memory/archive.md? Nothing is deleted.')) return;
+  try {
+    const r = await fetch(sessionUrl('/api/memory/archive'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); const j = await r.json().catch(() => ({}));
+    if (!r.ok) alert('Could not archive memory: ' + (j.error || r.status));
+    else alert(j.moved ? `Moved ${j.moved} older fact${j.moved === 1 ? '' : 's'} to memory/${j.topic}.md.` : 'Nothing to archive: all facts fit in the newest 2,000 characters.');
+  } catch { alert('Could not archive memory.'); }
+  MEM.at = 0; loadMemory();
 }
 async function loadSkills() { if (skillsLoading) return; skillsLoading = true; try { skills = await (await fetch(sessionUrl('/api/skills'))).json(); } finally { skillsLoading = false; } render(); }
 function skillsCell(a) {
@@ -897,7 +908,11 @@ const views = {
     const bullets = (m?.content || '').split('\n').filter((l) => /^\s*[-*•]\s+/.test(l)).length;
     const meta = (x) => x ? `${x.size} bytes · updated ${new Date(x.mtime).toLocaleString()}` : 'not found';
     const used = Math.min(2000, (m?.content || '').length);
-    return `<div class="card"><h3>Shared memory <span class="mute" style="font-weight:400">MEMORY.md · ${bullets} fact${bullets === 1 ? '' : 's'} · ${meta(m)}</span></h3><div class="mute" style="margin-bottom:8px">Durable facts every agent reads at the start of a task (the newest ${used} characters are included) and appends to when they learn something. Edit it in the Files tab.</div>${body(m, 'Nothing saved yet. Agents add short bullets here as they learn durable facts.')}<div style="margin-top:8px"><button class="s" onclick="MEM.at=0;render()">Refresh</button> <button class="s" onclick="F.dir='';go('Files')">Open Files</button></div></div>
+    const group = (name, x) => `<details style="margin:6px 0"><summary><b>${esc(name)}</b> <span class="mute">${meta(x)}</span></summary>${body(x, 'Empty.')}</details>`;
+    const agentLabel = (fileName) => { const id = fileName.replace(/\.md$/, ''), a = S.agents.find((x) => x.id.replace(/[^\w-]/g, '_') === id); return a ? `${a.name} (${a.title})` : id; };
+    return `<div class="card"><h3>Shared memory <span class="mute" style="font-weight:400">MEMORY.md · ${bullets} fact${bullets === 1 ? '' : 's'} · ${meta(m)}</span></h3><div class="mute" style="margin-bottom:8px">Durable facts every agent reads at the start of a task (the newest ${used} characters are included) and appends to when they learn something. It is the index and the recent facts. Edit it in the Files tab.</div>${body(m, 'Nothing saved yet. Agents add short bullets here as they learn durable facts.')}<div style="margin-top:8px"><button class="s" onclick="MEM.at=0;render()">Refresh</button> <button class="s" onclick="archiveMemory()">Archive older facts</button> <button class="s" onclick="F.dir='';go('Files')">Open Files</button></div></div>
+      <div class="card"><h3>Topic memory <span class="mute" style="font-weight:400">memory/*.md · ${f.topics.length} file${f.topics.length === 1 ? '' : 's'}</span></h3><div class="mute" style="margin-bottom:8px">Older and topic-specific facts. Entries that match a task's title and instructions are added to its prompt (up to 1,500 characters). <b>Archive older facts</b> moves MEMORY.md bullets beyond the newest 2,000 characters into memory/archive.md; nothing is deleted.</div>${f.topics.length ? f.topics.map((x) => group(x.name, x.file)).join('') : '<div class="mute">No topic files yet. Agents create them in the workspace memory/ folder.</div>'}</div>
+      <div class="card"><h3>Agent notes <span class="mute" style="font-weight:400">memory/agents/ · ${f.notes.length} file${f.notes.length === 1 ? '' : 's'}</span></h3><div class="mute" style="margin-bottom:8px">Per agent: only that agent's own notes (newest 1,000 characters) go into its prompt; they are never put in another agent's prompt. Git-ignored. Read-only here.</div>${f.notes.length ? f.notes.map((x) => group(agentLabel(x.name), x.file)).join('') : '<div class="mute">No agent has written notes yet.</div>'}</div>
       <div class="card"><h3>Project rules <span class="mute" style="font-weight:400">CLAUDE.md · ${meta(r)}</span></h3><div class="mute" style="margin-bottom:8px">Conventions every agent follows (read-only reference).</div>${body(r, 'No rules file.')}</div>`;
   },
   Live() {

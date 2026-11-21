@@ -108,6 +108,7 @@ const server = createServer(async (req, res) => {
       if (req.method === 'GET' && path === '/api/azure') return json(res, 200, azureStore.public());
       if (req.method === 'POST' && path === '/api/azure') return json(res, 200, azureStore.set(await body(req)));
       const { store, office } = sessions.get(sessionId);
+      if (req.method === 'POST' && path === '/api/memory/archive') return json(res, 200, office.archiveMemory((await body(req)).topic));
       if (req.method === 'POST' && path === '/api/usage/reset') { office.resetUsage(); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && path === '/api/settings') return json(res, 200, office.setSettings(await body(req)));
       if (req.method === 'GET' && path === '/api/models') return json(res, 200, await listModels(url.searchParams.has('refresh')));

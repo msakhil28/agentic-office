@@ -1,4 +1,5 @@
 import { listSkills } from './skills.ts';
+import { AGENT_NOTES_PROMPT_CAP, TOPIC_DIR, TOPIC_PROMPT_CAP, agentNotesRel, archiveMemory, ensureAgentNotes, ensureMemoryDirs, readAgentNotes, topicNote, trashAgentNotes } from './memory.ts';
 import { mkdirSync, statSync, readdirSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
@@ -120,7 +121,8 @@ Every agent in the office reads this file. Edit it to match the project.
 - Never delete files (no rm). Move them into a .trash/ folder in the workspace instead; Akhil empties it.
 - Deploy and publish only when the task says it is a release that Akhil asked for. Git commands are all allowed.
 - Document what you changed in the README or docs when behaviour changes.
-- Shared memory: MEMORY.md in the workspace holds durable facts every agent should know. Append a short bullet when you learn one.
+- Shared memory: MEMORY.md in the workspace is the index and the recent durable facts every agent should know. Append a short bullet when you learn one. Older or topic-specific facts live in memory/<topic>.md (e.g. memory/decisions.md, memory/commands.md); relevant ones are shown in your task, and you may read the rest.
+- Private notes: memory/agents/<your id>.md is yours (not shown to other agents, kept out of git). Put role-specific learnings there; put anything the whole team needs in MEMORY.md.
 `;
 
 export const MEMORY_FILE = 'MEMORY.md';
@@ -128,9 +130,18 @@ export const MEMORY_TEMPLATE = `# Shared memory
 
 Durable facts for every agent: decisions, conventions, URLs, commands, "don't do X". One short bullet each. Akhil can edit this file.
 
+This file is the index and the recent facts: only its newest part goes into each task. Older or topic-specific facts belong in memory/<topic>.md (e.g. decisions.md, commands.md); the ones relevant to a task are added to it automatically.
+
+`;
+/** The template before topic memory existed; stripped from prompts so old workspaces don't inject boilerplate. */
+const LEGACY_MEMORY_TEMPLATE = `# Shared memory
+
+Durable facts for every agent: decisions, conventions, URLs, commands, "don't do X". One short bullet each. Akhil can edit this file.
+
 `;
 /** Most of MEMORY.md that goes into a task prompt (the newest end of the file). */
 export const MEMORY_PROMPT_CAP = 2000;
+export { TOPIC_PROMPT_CAP, AGENT_NOTES_PROMPT_CAP };
 
 /** Context size at which every agent's conversation is compacted. */
 export const DEFAULT_AUTO_COMPACT = 250_000;
@@ -248,6 +259,7 @@ Rules:
 function ensureProjectMemory(dir: string): void {
   try {
     if (!existsSync(join(dir, MEMORY_FILE))) writeFileSync(join(dir, MEMORY_FILE), MEMORY_TEMPLATE);
+    ensureMemoryDirs(dir); // memory/ for topic files (marked as ours) and git-ignored memory/agents/
     if (['CLAUDE.md', 'AGENTS.md'].some((f) => existsSync(join(dir, f)))) return;
     writeFileSync(join(dir, 'CLAUDE.md'), PROJECT_MEMORY);
   } catch {
@@ -545,6 +557,8 @@ export class Office {
     if (!agent) throw new Error('agent not found');
     for (const t of this.state.tasks) if (t.agentId === agentId && isOpen(t.status)) this.cancel(t.id);
     this.state.agents = this.state.agents.filter((a) => a.id !== agentId);
+    // private notes move to .trash/ so a later hire never inherits them
+    for (const ws of new Set([this.workspace, ...this.state.tasks.filter((t) => t.agentId === agentId && t.workspace).map((t) => t.workspace as string)])) trashAgentNotes(ws, agentId);
     this.post('system', `${agent.name} left the office.`);
   }
 
@@ -725,6 +739,7 @@ export class Office {
     const agent = this.state.agents.find((a) => a.id === t.agentId);
     if (!agent) return this.setStatus(t, 'failed', 'agent no longer employed');
     t.workspace ??= this.workspace;
+    ensureAgentNotes(t.workspace, agent.id);
     t.startedAt = now();
     t.activity ??= [];
     this.setStatus(t, 'running');
@@ -1033,16 +1048,33 @@ export class Office {
     return mine.length || other.length ? `\nAlready answered. Do NOT ask these or anything that repeats them; use the answers:\n${[...other, ...mine].map(line).join('\n')}\n` : '';
   }
 
-  /** Newest part of the workspace's MEMORY.md, so every task starts with the shared facts. */
+  /**
+   * Shared memory for a task prompt: the newest part of MEMORY.md, plus the memory/*.md entries that best match
+   * the task (by keyword overlap) that the tail doesn't already show.
+   */
   private memoryNote(t: Task): string {
+    const ws = t.workspace ?? this.workspace;
+    let tail = '';
     try {
-      const text = readFileSync(join(t.workspace ?? this.workspace, MEMORY_FILE), 'utf8').replace(MEMORY_TEMPLATE, '').trim();
-      if (!text) return '';
-      const tail = text.length > MEMORY_PROMPT_CAP ? '...' + text.slice(-MEMORY_PROMPT_CAP) : text;
-      return `\nShared memory (${MEMORY_FILE}; append new durable facts there as short bullets):\n${tail}\n`;
+      const text = readFileSync(join(ws, MEMORY_FILE), 'utf8').replace(MEMORY_TEMPLATE, '').replace(LEGACY_MEMORY_TEMPLATE, '').trim();
+      tail = text.length > MEMORY_PROMPT_CAP ? '...' + text.slice(-MEMORY_PROMPT_CAP) : text;
     } catch {
-      return '';
+      // no MEMORY.md yet
     }
+    const topics = topicNote(ws, `${t.title}\n${t.instructions}`, tail, TOPIC_PROMPT_CAP);
+    return `${tail ? `\nShared memory (${MEMORY_FILE}; append new durable facts there as short bullets):\n${tail}\n` : ''}${topics ? `\nRelated older notes from ${TOPIC_DIR}/ (file in brackets; add topic facts to ${TOPIC_DIR}/<topic>.md):\n${topics}\n` : ''}`;
+  }
+
+  /** The agent's own notes only; they are never put in another agent's prompt. Also tells it where to write. */
+  private agentNotesNote(agent: Agent, t: Task): string {
+    const ws = t.workspace ?? this.workspace;
+    const notes = readAgentNotes(ws, agent.id, AGENT_NOTES_PROMPT_CAP);
+    return `\nYour private notes (${agentNotesRel(agent.id)}; not shown to other agents). Append short bullets there about your own role-specific learnings; anything the whole team needs goes in ${MEMORY_FILE} instead.${notes ? `\n${notes}` : ''}\n`;
+  }
+
+  /** Moves older MEMORY.md bullets into memory/<topic>.md (nothing is deleted). */
+  archiveMemory(topic?: string): { topic: string; moved: number; kept: number } {
+    return archiveMemory(this.workspace, MEMORY_FILE, topic, MEMORY_PROMPT_CAP);
   }
 
   private taskPrompt(agent: Agent, t: Task): string {
@@ -1057,7 +1089,7 @@ export class Office {
     return `Task from the Boss, on behalf of Akhil: ${t.title}
 
 ${t.instructions}
-${prereq ? `\nResults from prerequisite tasks:\n${prereq}\n` : ''}${this.answeredNote(t)}${this.memoryNote(t)}${t.checkpoint ? `\nCheckpoint from your previous fresh run (continue from here; inspect the workspace to verify):\n${t.checkpoint}\n` : ''}${roster}
+${prereq ? `\nResults from prerequisite tasks:\n${prereq}\n` : ''}${this.answeredNote(t)}${this.memoryNote(t)}${this.agentNotesNote(agent, t)}${t.checkpoint ? `\nCheckpoint from your previous fresh run (continue from here; inspect the workspace to verify):\n${t.checkpoint}\n` : ''}${roster}
 The current directory is the office's shared workspace; teammates' work lives here too.
 Finish with status "done" and a concise summary (include file paths). If the task is very long and your context is filling up, return status "continue" with a short summary, exact file paths and remaining steps (${Math.max(0, 3 - (t.checkpointCount ?? 0))} left). If only Akhil can decide something, return "needs_input" with one clear question.`;
   }
