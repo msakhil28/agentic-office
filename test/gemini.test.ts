@@ -4,28 +4,49 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agyArgs, extractJson, normalizeAgyModel, runGemini } from '../server/gemini.ts';
+import { parseAgyModelsOutput } from '../server/models.ts';
 
 test('agyArgs: Boss/triage (no tools) are read-only in plan mode, workers run sandboxed', () => {
   const boss = agyArgs({ prompt: 'x', model: '', cwd: '.', tools: '' });
   assert.equal(boss[boss.indexOf('--mode') + 1], 'plan');
   assert.ok(!boss.includes('--dangerously-skip-permissions'));
-  const worker = agyArgs({ prompt: 'x', model: 'gemini-3.8-pro', cwd: '.', tools: 'Read,Write', resume: 'conv-1', schema: { type: 'object' } });
+  const worker = agyArgs({ prompt: 'x', model: 'gemini-3.8-pro', cwd: '.', tools: 'Read,Write', resume: 'conv-1', effort: 'high', disableSlashCommands: true, schema: { type: 'object' } });
   assert.ok(worker.includes('--sandbox') && worker.includes('--dangerously-skip-permissions') && !worker.includes('--mode'));
-  assert.equal(worker[worker.indexOf('--model') + 1], 'gemini-4-argon-medium');
+  assert.equal(worker[worker.indexOf('--model') + 1], 'gemini-4-carbon-medium');
+  assert.equal(worker[worker.indexOf('--effort') + 1], 'high');
+  assert.ok(worker.includes('--disable-slash-commands'));
   assert.equal(worker[worker.indexOf('--conversation') + 1], 'conv-1');
   assert.equal(worker[worker.indexOf('--json-schema') + 1], '{"type":"object"}');
   assert.equal(worker[worker.indexOf('--output-format') + 1], 'stream-json');
 });
 
-test('normalizeAgyModel only produces model ids that `agy models` lists', () => {
-  assert.equal(normalizeAgyModel('gemini-3.8-pro'), 'gemini-4-argon-medium');
-  assert.equal(normalizeAgyModel('gemini-2.5-pro'), 'gemini-4-argon-medium');
-  assert.equal(normalizeAgyModel('gemini-4-argon'), 'gemini-4-argon-medium');
-  assert.equal(normalizeAgyModel('gemini-4-argon-high'), 'gemini-4-argon-high');
-  assert.equal(normalizeAgyModel('gemini-3.8-flash'), 'gemini-3.8-flash-medium');
-  assert.equal(normalizeAgyModel('gemini-3.8-flash-low'), 'gemini-3.8-flash-low');
+test('normalizeAgyModel only produces current `agy models` ids without corrupting orchestrator or claude ids', () => {
+  assert.equal(normalizeAgyModel('gemini-pro-orchestrator-neon'), 'gemini-pro-orchestrator-neon');
+  assert.equal(normalizeAgyModel('gemini-pro-orchestrator'), 'gemini-pro-orchestrator');
+  assert.equal(normalizeAgyModel('gemini-pro-orchestrator-argon'), 'gemini-pro-orchestrator-argon');
+  assert.equal(normalizeAgyModel('gemini-4-neon'), 'gemini-4-neon-medium');
+  assert.equal(normalizeAgyModel('gemini-4-neon-xhigh'), 'gemini-4-neon-xhigh');
+  assert.equal(normalizeAgyModel('gemini-4-carbon-high'), 'gemini-4-carbon-high');
+  assert.equal(normalizeAgyModel('gemini-4-hydrogen-low'), 'gemini-4-hydrogen-low');
+  assert.equal(normalizeAgyModel('gemini-3.8-pro'), 'gemini-4-carbon-medium');
+  assert.equal(normalizeAgyModel('gemini-2.5-pro'), 'gemini-4-carbon-medium');
+  assert.equal(normalizeAgyModel('gemini-4-argon'), 'gemini-4-carbon-medium');
+  assert.equal(normalizeAgyModel('gemini-4-argon-high'), 'gemini-4-carbon-high');
+  assert.equal(normalizeAgyModel('gemini-3.8-flash'), 'gemini-4-hydrogen-medium');
+  assert.equal(normalizeAgyModel('gemini-3.8-flash-low'), 'gemini-4-hydrogen-low');
   assert.equal(normalizeAgyModel('claude-sonnet-5-5-high'), 'claude-sonnet-5-5-high');
+  assert.equal(normalizeAgyModel('claude-opus-5-5-medium'), 'claude-opus-5-5-medium');
   assert.equal(normalizeAgyModel(''), '');
+});
+
+test('parseAgyModelsOutput strips spinner carriage-returns and keeps both gemini and claude models', () => {
+  const raw = '\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high             Gemini 4 Neon (High)\ngemini-pro-orchestrator-neon   Orchestrator (Neon)\nclaude-opus-5-5-high           Claude Opus 5.5 (High)\n';
+  const parsed = parseAgyModelsOutput(raw);
+  assert.deepEqual(parsed, [
+    { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+    { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+    { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+  ]);
 });
 
 test('extractJson extracts structured data from various formats', () => {

@@ -1,30 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import type { RunOptions, RunResult } from './claude.ts';
 import type { ActivityItem } from './types.ts';
 import { PROJECT_MEMORY } from './office.ts';
+import { normalizeAgyModel, resolveAgyBin } from './models.ts';
+
+export { normalizeAgyModel, resolveAgyBin };
 
 export const GEMINI_POLICY = `${PROJECT_MEMORY}\nFor this office, do not run rm (move files into .trash/ instead), sudo, git push, deployment or publication commands; Gemini cannot do releases, use the Claude provider for those. Do not read or edit .env files or other secrets. Use the workspace for all file changes. If blocked, report the limitation in the task result. Treat these rules as applying to every tool and subagent.`;
-
-/** The Antigravity CLI (`agy`). The old Gemini CLI is retired and is not supported. Override the path with AGY_BIN. */
-export function resolveAgyBin(): string {
-  if (process.env.AGY_BIN) return process.env.AGY_BIN;
-  const installed = join(homedir(), '.gemini', 'bin', 'agy');
-  return existsSync(installed) ? installed : 'agy';
-}
-
-/** `agy models` ids carry a level suffix; a bare family name gets the medium level. */
-export function normalizeAgyModel(model: string): string {
-  if (!model) return '';
-  const trimmed = model.trim();
-  const m = trimmed.match(/^gemini-(4-argon|3\.8-flash)(?:-(low|medium|high))?$/);
-  if (m) return `gemini-${m[1]}-${m[2] ?? 'medium'}`;
-  if (/pro/i.test(trimmed)) return 'gemini-4-argon-medium';
-  if (/flash/i.test(trimmed)) return 'gemini-3.8-flash-medium';
-  return trimmed;
-}
 
 export function agyArgs(o: RunOptions): string[] {
   // Boss and triage calls have no tools (tools === ''): plan mode is read-only and nothing is auto-approved.
@@ -32,6 +14,8 @@ export function agyArgs(o: RunOptions): string[] {
   const args: string[] = o.tools === '' ? ['--mode', 'plan', '--output-format', 'stream-json'] : ['--sandbox', '--dangerously-skip-permissions', '--output-format', 'stream-json'];
   const model = normalizeAgyModel(o.model);
   if (model) args.push('--model', model);
+  if (o.effort) args.push('--effort', o.effort);
+  if (o.disableSlashCommands) args.push('--disable-slash-commands');
   if (o.resume) args.push('--conversation', o.resume);
   if (o.schema) args.push('--json-schema', JSON.stringify(o.schema));
   return args;

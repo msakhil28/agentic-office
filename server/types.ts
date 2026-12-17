@@ -4,8 +4,12 @@ export const TEAMS: Team[] = ['Sales', 'Marketing', 'Engineering', 'QA', 'Produc
 
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
 export type Provider = 'claude' | 'openai' | 'azure' | 'gemini';
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 export interface Settings {
   provider: Provider;
+  /** Provider for the Boss only; unset follows `provider`. */
+  bossProvider?: Provider;
   claudeModel: string;
   /** Empty means the model configured in Codex. */
   openaiModel: string;
@@ -32,12 +36,16 @@ export interface Agent {
   jobDescription: string;
   /** Managers plan and route work to teammates; workers just do tasks. */
   kind: 'worker' | 'manager';
+  /** Provider for this agent; unset follows the session's provider, so one team can mix e.g. Claude and Gemini. */
+  provider?: Provider;
   /** Claude model override for this agent; empty follows the session's Claude model. */
   model: string;
   /** OpenAI model override for this agent; empty follows the session's OpenAI model. */
   openaiModel?: string;
   /** Gemini model override for this agent; empty follows the session's Gemini model. */
   geminiModel?: string;
+  /** Reasoning effort override for Claude / Antigravity runs; unset uses CLI default. */
+  effort?: Effort;
   skills: string[];
   /** May drive the user's Chrome (Claude in Chrome) to test locally running apps. Claude provider only. */
   browser?: boolean;
@@ -63,7 +71,11 @@ export interface Task {
   status: TaskStatus;
   sessionId?: string;
   sessionProvider?: Provider;
+  /** Fingerprint of agent skills/browser/effort when `sessionId` was created, so config changes start a fresh run. */
+  sessionConfigSig?: string;
   result?: string;
+  /** Workspace-relative file paths created or modified by this task. */
+  artifacts?: string[];
   /** Short handoff used when a long task continues in a fresh CLI conversation. */
   checkpoint?: string;
   checkpointCount?: number;

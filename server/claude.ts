@@ -19,6 +19,14 @@ export interface RunOptions {
   schema?: object;
   resume?: string;
   permissionMode?: string;
+  /** Reasoning effort level (low, medium, high, xhigh, max) for Claude / Antigravity runs. */
+  effort?: string;
+  /** How permission prompts are handled in headless print mode ("none" auto-denies instead of hanging). */
+  permissionPrompts?: 'host' | 'none';
+  /** Per-run hard spend ceiling in USD (Claude --max-budget-usd). */
+  maxBudgetUsd?: number;
+  /** Comma-separated fallback model(s) when the primary Claude model is busy/unavailable. */
+  fallbackModel?: string;
   /** Context size (tokens) at which the CLI auto-compacts the conversation. */
   autoCompact?: number;
   /** Turns off skills (and their listing in every prompt). */
@@ -65,6 +73,10 @@ export function buildArgs(o: RunOptions): string[] {
   if (o.disallowedTools?.length) args.push('--disallowedTools', o.disallowedTools.join(','));
   if (o.schema) args.push('--json-schema', JSON.stringify(o.schema));
   if (o.resume) args.push('--resume', o.resume);
+  if (o.effort) args.push('--effort', o.effort);
+  if (o.permissionPrompts) args.push('--permission-prompts', o.permissionPrompts);
+  if (o.maxBudgetUsd && o.maxBudgetUsd > 0) args.push('--max-budget-usd', Number(o.maxBudgetUsd.toFixed(4)).toString());
+  if (o.fallbackModel) args.push('--fallback-model', o.fallbackModel);
   if (o.autoCompact) args.push('--autocompact', String(o.autoCompact));
   if (o.permissionMode) args.push('--permission-mode', o.permissionMode);
   return args;

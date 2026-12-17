@@ -7,9 +7,11 @@ import { AzureStore, azureBaseUrl } from '../server/azure.ts';
 import { codexArgs, runCodex, strictSchema } from '../server/codex.ts';
 
 test('Codex schema makes optional fields nullable and supports fresh and resumed turns', () => {
-  const schema = strictSchema({ type: 'object', properties: { status: { type: 'string' }, question: { type: 'string' } }, required: ['status'] });
-  assert.deepEqual(schema.required, ['status', 'question']);
+  const schema = strictSchema({ type: 'object', properties: { status: { type: 'string' }, question: { type: 'string' }, provider: { type: 'string', enum: ['claude', 'gemini'] } }, required: ['status'] });
+  assert.deepEqual(schema.required, ['status', 'question', 'provider']);
   assert.deepEqual(schema.properties.question.type, ['string', 'null']);
+  assert.deepEqual(schema.properties.provider.type, ['string', 'null']);
+  assert.deepEqual(schema.properties.provider.enum, ['claude', 'gemini', null]);
   assert.equal(schema.additionalProperties, false);
   const o = { prompt: 'x', model: '', cwd: '.', schema };
   assert.ok(codexArgs(o, '/tmp/schema').includes('workspace-write'));

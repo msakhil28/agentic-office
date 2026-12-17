@@ -42,7 +42,7 @@ npm start
 | **Network** | Neural-style map: the Boss in the centre, agents around it. Glowing moving lines are work in flight; faint lines are past delegations and handoffs (Boss or manager to agent, agent to agent, answers back). |
 | **Memory** | Read-only view of the shared memory: the workspace `MEMORY.md`, the topic files in `memory/`, each agent's private notes in `memory/agents/`, and the `CLAUDE.md` project rules. **Archive older facts** moves `MEMORY.md` bullets beyond the newest 2,000 characters into `memory/archive.md` after a confirm (moved, never deleted; an archive heading records the date). Refreshes when you open the tab. |
 | **Files** | Read-only browser for the workspace (text, rendered Markdown, images). Can't leave the workspace folder. The list refreshes itself while agents work and marks files changed in the last 2 minutes as **new**. **Open** / **Run in browser** opens the file in your computer's default app (HTML opens in your browser) and **Reveal** shows it in Finder; both work only from the computer running the office and only for plain document types. Folders that are git repos show a badge (branch, ↑ahead ↓behind, changed count), and a Git card lists the changed files when you're inside a repo. |
-| **Team** | Hire and fire agents (title, job, team). Pick a model for the Boss and for each agent. Pin skills to agents. |
+| **Team** | Hire and fire agents (title, job, team). Pick a provider and model for the Boss and for each agent. Pin skills to agents. |
 | **Tasks** | Every delegated task with status, a collapsible result and cost. Filter by Active, Needs you, Done or Failed. Each agent runs one task at a time. |
 | **Usage** | The latest 200 Boss and worker runs: tokens, cache, duration, resume and compaction details. |
 | **Inbox** | Open questions grouped by task, with **Yes / No / Your call** quick replies; answered items collapse below. Everything that needs you: agent questions (answering resumes the agent) and items the Boss raises (decisions, approvals, things only you can do). Open items also appear in a panel on the right of the home (Boss) page, so you can answer them there. The tab badge and page title show the open count. |
@@ -62,22 +62,24 @@ npm start
 
 ## The 3D office
 
-Above the Boss chat is a real-time 3D office (WebGL via [Three.js](https://threejs.org), served locally, so no internet is needed). **hide** collapses it to a one-line bar. The scene is an isometric office on a warm wood floor with tall windows: a glass Boss office and meeting room along the back (with a wall dashboard showing tasks done, running, waiting on you and spend), team pods on coloured rugs in the open area, and a food court and sofa corner on the right.
+Above the Boss chat is a real-time 3D architectural headquarters (WebGL via [Three.js](https://threejs.org), served locally, so no internet is needed). **hide** collapses it to a one-line bar. The headquarters sits on a chamfered dark plinth with PBR reflections, floor-to-ceiling bronze-mullioned curtain walls, acoustic oak slat panels, and three switchable lighting ambiances (**Daylight**, **Golden Hour**, and **Midnight Crunch**).
 
 | Area | What's there |
 |---|---|
-| Boss's office | Glass-walled room with a walnut desk, red leather chair, guest chairs, bookshelf, sofa and rug. |
-| Open plan | One cubicle per team, with partitions in the team's colour and a name plate. Monitors glow green while an agent works and amber when it needs you, and a speech bubble shows its latest step. |
-| Lounge | Burger, pizza and noodle stalls, a vending machine, six dining tables, a coffee counter and a water cooler. |
+| Executive Suite & Boardroom | Mullioned glass corner office for the Boss (walnut & brass executive desk, backlit walnut bookcase, cognac leather chairs, bouclé lounge) next to a glass boardroom with a boat-shaped walnut & marble conference table and a live `1024×512` OLED wall telemetry display (tasks completed, active runs, open questions, spend). |
+| Studio Team Pods | Open-plan team neighborhood pods on woven rugs with architectural team monuments, sit-stand oak workstations, status LED edge strips, and dual thin-bezel monitors that glow emerald while working and amber when waiting on you. |
+| Artisanal Café & Lounge | Fluted-oak and Carrara marble culinary bar (Smashburger Grill, Artisan Hearth Oven, Ramen Bar), glass-front craft beverage cooler, chrome espresso island, round marble bistro tables with cordless brass lamps, and an emerald velvet sectional lounge. |
 
 | Control | Action |
 |---|---|
-| Drag | Rotate the camera. |
-| Right-drag / two fingers | Pan. |
-| **+** / **−** / **⟲** | Zoom in, zoom out, reset the view. |
-| Click a person or name tag | Open the Live tab. |
+| Drag / Right-drag (or two fingers) | Orbit / pan the camera. |
+| `⌘` / `Ctrl` / `Shift` + scroll, or **+** / **−** / **⟲** | Smooth zoom in, zoom out, or reset view (plain vertical scroll still scrolls the page). |
+| **All** / **Exec** / **Studio** / **Café** | Smoothly glide the camera to frame the full HQ or a specific wing. |
+| **☀ Day** / **🌇 Sunset** / **🌙 Night** | Cycle lighting ambiance (saved in your browser). |
+| **⏸** / **▶** | Pause or resume 3D character and HUD animations. |
+| Click a person or name pill | Open the Live tab. |
 
-Idle agents get up now and then and walk the corridor, through the doors, to a colleague's cubicle or the lounge. At the lounge they grab food, then either sit at a dining table to eat or carry it back and leave it on their desk for a while. When work arrives they head straight back to their desk. The animation pauses while the tab is hidden and respects reduced-motion settings. Browsers without WebGL2 get the flat pixel-art floor plan instead.
+Idle agents show a clean compact status pill (no `"zzz"` bubble clutter) and occasionally stroll down the promenade for an espresso, lunch at a bistro table, or a quick chat with a teammate, heading straight back when work arrives. Rendering and simulation pause automatically while the tab is hidden or scrolled off-screen and respect `prefers-reduced-motion`. Browsers without WebGL2 fall back to the 2D pixel-art floor plan.
 
 ## How work flows
 
@@ -103,10 +105,12 @@ Idle agents get up now and then and walk the corridor, through the doors, to a c
 
 ## Models and providers
 
-- **Claude** defaults to `claude-sonnet-5-5`. A blank OpenAI model uses your Codex CLI default.
-- Each role can use its own model (e.g. Haiku for the Boss, Opus for Engineering). Each provider keeps its own choices, and an empty choice means the provider's default. Changes apply to the next run.
+- **Claude** defaults to `claude-sonnet-5-5` (aliases: `sonnet`, `opus`, `fable`, `haiku`). **Antigravity (Gemini)** queries `agy models` live (`gemini-4-neon-*`, `gemini-4-carbon-*`, `gemini-4-hydrogen-*`, `gemini-pro-orchestrator*`, plus Claude Opus/Sonnet 5.5 via Antigravity) and automatically migrates legacy `3.8-flash` / `4-argon` ids. A blank OpenAI model uses your Codex CLI default.
+- Each role (including the Boss) can use its own provider, model and reasoning effort (`low`, `medium`, `high`, `xhigh`, `max` for Claude and Antigravity). If the Boss's provider hits a rate/quota limit, it automatically fails over to an available alternate provider.
+- **Mixed teams:** each agent can run on its own provider (Claude, Antigravity/Gemini or OpenAI/Codex) via the provider picker on the Team tab; unset follows the session provider. Chrome access only works for Claude agents. Foundry (Azure) stays session-wide.
+- **Boss control:** ask the Boss in chat to hire new agents, remove agents, or change an existing agent's provider, model, effort or skills. The Boss sees live `AVAILABLE MODELS` and relevance-ranked `AVAILABLE SKILLS` (across workspace `.claude/skills` / `.agents/skills`, `~/.claude/`, and `~/.gemini/config/`), pins the best-fitting skills automatically on hire, and can delegate tasks to new hires in the same turn.
 - The model list uses Claude CLI aliases. Set `ANTHROPIC_API_KEY` to load the full Anthropic model catalog.
-- **Skills:** pin skills to an agent on the Team tab. The full text of each pinned skill (up to 15,000 characters) goes into that agent's prompt. Pinned skills work in Claude mode only; Codex picks from its own installed skills.
+- **Skills & artifacts:** pin skills to an agent on the Team tab. The full text of each pinned skill (up to 15,000 characters) is inlined into that agent's prompt across **all** providers (Claude, Antigravity and Codex). Workers also report structured file `artifacts` that appear as clickable links on the Tasks tab and flow automatically into downstream dependent tasks.
 
 ## What agents can do
 
@@ -142,7 +146,7 @@ Measured: Boss context ~75k → ~1.3k tokens, worker ~41k → ~9k per turn.
 
 ## Access code, phone and other devices
 
-`npm start` listens on your network at port 8100 and prints a plain link (e.g. `http://192.168.1.20:8100/`). The **copy link** button in the header copies it too.
+`npm start` listens on your network at port 8100 and prints a plain link (e.g. `http://192.168.1.20:8100/`).
 
 | | |
 |---|---|
@@ -150,6 +154,7 @@ Measured: Boss context ~75k → ~1.3k tokens, worker ~41k → ~9k per turn.
 | Remembered | After the right code, a signed cookie keeps that browser unlocked for a year, across server restarts. |
 | Change the code | Restart with a new `OFFICE_PIN`. Every device is signed out and has to enter the new code. The signing secret lives in `data/auth-secret`; delete it to sign everyone out without changing the code. |
 | Wrong guesses | After 5 wrong codes, that device's IP is locked out for 1 minute. Each further lockout doubles, up to 1 hour. |
+| Phone layout | Below 760px (and on tablets) the chat is full width, a collapsed sidebar becomes a strip, wide tables scroll sideways, and the chat box disables contact autofill. |
 
 - A 4-digit code is convenience, not strong security. Use it on a network you trust: the app runs agents on your machine.
 - Use `HOST=127.0.0.1 npm start` to keep the app reachable from this computer only.
@@ -202,8 +207,8 @@ npm run typecheck
 | `server/memory.ts` | Topic-memory retrieval, per-agent notes and `MEMORY.md` archiving. |
 | `server/claude.ts`, `server/codex.ts` | Runners for each CLI. |
 | `server/sessions.ts`, `server/store.ts` | Sessions and saved state. |
-| `server/files.ts`, `server/skills.ts`, `server/models.ts` | Workspace browser, skills, model lists. |
-| `public/index.html` | The UI: plain HTML/CSS/JS with no framework or build step. Also holds the pixel-art sprites and the 2D fallback office. |
+| `server/files.ts`, `server/skills.ts`, `server/models.ts`, `server/limits.ts` | Workspace browser, skills, model lists, multi-provider plan usage limits (`/api/limits`). |
+| `public/index.html` | The UI: plain HTML/CSS/JS with no framework or build step (including the multi-provider Usage Limits header popover, Light/Dark/System theme switcher, pixel-art sprites, and 2D fallback office). |
 | `public/office3d.js` | The 3D office (ES module). Three.js comes from the `three` npm package, served at `/vendor/three/`. |
 | `test/` | `node:test` suites. |
 

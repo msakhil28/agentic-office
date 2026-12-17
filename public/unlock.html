@@ -3,10 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>try { document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem('color-scheme') ?? 'light dark'; } catch {}</script>
 <title>Agentic office · Locked</title>
 <style>
-  :root { --bg:#faf0e4; --card:#fffdf8; --ink:#1c1420; --mute:#6a6070; --acc:#e89a45; --dark:#1c1420; --bad:#b4332c;
-    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; }
+  :root { --bg:light-dark(#faf0e4, #15131a); --card:light-dark(#fffdf8, #1f1c25); --ink:light-dark(#1c1420, #efe9e1); --mute:light-dark(#6a6070, #a69dac); --acc:#e89a45; --dark:light-dark(#1c1420, #3b3247); --bad:light-dark(#b4332c, #f07a6e);
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme:light dark;
+    &:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme:dark; }
+    &:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme:light; } }
   * { box-sizing:border-box; }
   body { margin:0; min-height:100dvh; display:grid; place-items:center; padding:16px; background:var(--bg); color:var(--ink); font:13px/1.5 var(--mono); }
   .card { width:min(360px, 100%); background:var(--card); border:2px solid var(--dark); border-radius:16px; box-shadow:4px 4px 0 var(--dark); padding:28px 24px 22px; text-align:center; }
@@ -15,7 +20,7 @@
   p { margin:0 0 20px; color:var(--mute); }
   /* one real input stretched over four drawn boxes: handles fast typing, paste and one-time-code autofill */
   .pins { position:relative; display:flex; justify-content:center; gap:10px; width:max-content; margin:0 auto; }
-  .pins span { width:52px; height:60px; display:grid; place-items:center; font:800 26px var(--mono); background:#fff; border:2px solid var(--dark); border-radius:10px; box-shadow:2px 2px 0 var(--dark); }
+  .pins span { width:52px; height:60px; display:grid; place-items:center; font:800 26px var(--mono); background:var(--bg); border:2px solid var(--dark); border-radius:10px; box-shadow:2px 2px 0 var(--dark); }
   .pins input { position:absolute; inset:0; width:100%; opacity:0; font-size:16px; border:0; caret-color:transparent; }
   .pins input:focus ~ span.cur { border-color:var(--acc); box-shadow:2px 2px 0 var(--acc); }
   .pins.bad { animation:shake .35s steps(4); } .pins.bad span { border-color:var(--bad); }

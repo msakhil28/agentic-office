@@ -42,7 +42,10 @@ export function strictSchema(schema: any): any {
     out.required = Object.keys(schema.properties);
     out.additionalProperties = false;
     for (const [k, v] of Object.entries(out.properties) as [string, any][]) {
-      if (!(schema.required ?? []).includes(k)) v.type = v.type ? [v.type, 'null'] : v.type;
+      if (!(schema.required ?? []).includes(k)) {
+        v.type = v.type ? [v.type, 'null'] : v.type;
+        if (Array.isArray(v.enum) && !v.enum.includes(null)) v.enum = [...v.enum, null];
+      }
     }
   }
   if (schema.items) out.items = strictSchema(schema.items);

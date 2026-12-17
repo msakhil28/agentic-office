@@ -11,6 +11,7 @@ import { runCodex } from './codex.ts';
 import { runGemini } from './gemini.ts';
 import { listSkills } from './skills.ts';
 import { listModels } from './models.ts';
+import { readLimits } from './limits.ts';
 import { listDir, readFileView, rawImage, openOnHost } from './files.ts';
 import { PinGate } from './auth.ts';
 
@@ -46,7 +47,8 @@ const phoneUrl = () => {
 const clients = new Map<ServerResponse, string>();
 const view = (id: string) => {
   const { store, office } = sessions.get(id);
-  return JSON.stringify({ ...store.state, workspace: office.currentWorkspace, bossBusy: office.bossBusy, azure: azureStore.public(), sessions: sessions.list(), activeSessionId: id });
+  const limits = store.state.limits ?? sessions.latestLimits();
+  return JSON.stringify({ ...store.state, ...(limits ? { limits } : {}), workspace: office.currentWorkspace, bossBusy: office.bossBusy, azure: azureStore.public(), sessions: sessions.list(), activeSessionId: id });
 };
 sessions.onChange(() => {
   for (const [c, id] of clients) c.write(`data: ${view(id)}\n\n`);
@@ -112,7 +114,8 @@ const server = createServer(async (req, res) => {
       if (req.method === 'POST' && path === '/api/usage/reset') { office.resetUsage(); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && path === '/api/settings') return json(res, 200, office.setSettings(await body(req)));
       if (req.method === 'GET' && path === '/api/models') return json(res, 200, await listModels(url.searchParams.has('refresh')));
-      if (req.method === 'GET' && path === '/api/skills') return json(res, 200, listSkills());
+      if (req.method === 'GET' && path === '/api/limits') return json(res, 200, await readLimits(sessions.latestLimits() ?? store.state.limits, url.searchParams.has('refresh')));
+      if (req.method === 'GET' && path === '/api/skills') return json(res, 200, listSkills(undefined, office.currentWorkspace));
       if (req.method === 'GET' && path === '/api/files') return json(res, 200, listDir(office.currentWorkspace, url.searchParams.get('path') ?? ''));
       if (req.method === 'GET' && path === '/api/file') return json(res, 200, readFileView(office.currentWorkspace, url.searchParams.get('path') ?? ''));
       if (req.method === 'GET' && path === '/api/raw') {
@@ -144,9 +147,11 @@ const server = createServer(async (req, res) => {
       let m;
       if (req.method === 'PATCH' && (m = path.match(/^\/api\/agents\/([\w-]+)$/))) {
         const id: string = m[1], b = await body(req);
+        if (b.provider !== undefined) office.setAgentProvider(id, String(b.provider));
+        if (b.effort !== undefined) office.setAgentEffort(id, String(b.effort));
         if (b.skills !== undefined) office.setAgentSkills(id, b.skills);
         if (b.browser !== undefined) return json(res, 200, office.setAgentBrowser(id, !!b.browser));
-        return json(res, 200, b.model !== undefined || b.skills === undefined ? office.setAgentModel(id, b.model ?? '') : store.state.agents.find((a) => a.id === id));
+        return json(res, 200, b.model !== undefined || (b.skills === undefined && b.provider === undefined && b.effort === undefined) ? office.setAgentModel(id, b.model ?? '') : store.state.agents.find((a) => a.id === id));
       }
       if (req.method === 'DELETE' && (m = path.match(/^\/api\/agents\/([\w-]+)$/))) {
         office.fire(m[1]);

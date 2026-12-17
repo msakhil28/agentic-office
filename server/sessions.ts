@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { Store } from './store.ts';
 import { Office, type OfficeOptions } from './office.ts';
+import type { PlanLimits } from './types.ts';
 
 interface SessionRecord { id: string; name: string }
 interface Registry { activeSessionId: string; sessions: SessionRecord[] }
@@ -90,6 +91,19 @@ export class Sessions {
     const tmp = `${this.registryFile}.tmp`;
     writeFileSync(tmp, JSON.stringify(this.registry, null, 2));
     renameSync(tmp, this.registryFile);
+  }
+
+  /** Most recently updated Claude plan-limit snapshot across all sessions (account-wide). */
+  latestLimits(): PlanLimits | undefined {
+    let best: PlanLimits | undefined;
+    let bestAt = -1;
+    for (const { store } of this.contexts.values()) {
+      const l = store.state.limits;
+      if (!l) continue;
+      const at = l.updatedAt ? Date.parse(l.updatedAt) || 0 : 0;
+      if (at >= bestAt) { best = l; bestAt = at; }
+    }
+    return best;
   }
 
   flush(): void { for (const { store } of this.contexts.values()) store.flush(); }

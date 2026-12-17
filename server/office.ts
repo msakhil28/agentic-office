@@ -1,4 +1,5 @@
-import { listSkills } from './skills.ts';
+import { listSkills, selectSkills } from './skills.ts';
+import { BUILTIN_MODELS, cachedModelsSnapshot, listModels } from './models.ts';
 import { AGENT_NOTES_PROMPT_CAP, TOPIC_DIR, TOPIC_PROMPT_CAP, agentNotesRel, archiveMemory, ensureAgentNotes, ensureMemoryDirs, readAgentNotes, topicNote, trashAgentNotes } from './memory.ts';
 import { mkdirSync, statSync, readdirSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -7,7 +8,7 @@ import type { ChildProcess } from 'node:child_process';
 import type { ClaudeRunner } from './claude.ts';
 import { Store, newId, now } from './store.ts';
 import type { AzureConfig } from './azure.ts';
-import { DEFAULT_MODEL, TEAMS, type Agent, type ChatMessage, type Provider, type Question, type Settings, type Task, type Team } from './types.ts';
+import { DEFAULT_MODEL, EFFORTS, TEAMS, type Agent, type ChatMessage, type Effort, type Provider, type Question, type Settings, type Task, type Team } from './types.ts';
 import type { RunOptions, RunResult } from './claude.ts';
 
 export interface OfficeOptions {
@@ -146,7 +147,9 @@ export { TOPIC_PROMPT_CAP, AGENT_NOTES_PROMPT_CAP };
 /** Context size at which every agent's conversation is compacted. */
 export const DEFAULT_AUTO_COMPACT = 250_000;
 
-const BOSS_SCHEMA = {
+const AGENT_PROVIDERS: Provider[] = ['claude', 'gemini', 'openai'];
+
+export const BOSS_SCHEMA = {
   type: 'object',
   properties: {
     reply: { type: 'string', description: 'Message shown to Akhil. Short; markdown allowed.' },
@@ -161,13 +164,54 @@ const BOSS_SCHEMA = {
         type: 'object',
         properties: {
           key: { type: 'string', description: 'Short label other delegations in this reply can reference in dependsOn' },
-          agentId: { type: 'string' },
+          agentId: { type: 'string', description: 'An agentId from ROSTER, or the key of a new agent in hires in this same reply.' },
           title: { type: 'string', description: 'Short task title' },
           instructions: { type: 'string', description: 'Everything the agent needs to do the task' },
           dependsOn: { type: 'array', items: { type: 'string' }, description: 'Keys of delegations in this reply, or ids of existing open tasks (from RELEVANT TASKS), that must finish first' },
         },
         required: ['agentId', 'title', 'instructions'],
       },
+    },
+    hires: {
+      type: 'array',
+      description: 'New agents to hire onto the team when Akhil asks or approves hiring them. Never hire unprompted.',
+      items: {
+        type: 'object',
+        properties: {
+          key: { type: 'string', description: 'Optional short label you can use as agentId in delegations in this same reply to assign work to the new hire right away.' },
+          name: { type: 'string', description: 'Short first name for the agent (e.g. "Iris", "Noah"). Omit to default to title.' },
+          title: { type: 'string', description: 'Role title (e.g. "Security Engineer", "UX/UI Designer").' },
+          team: { type: 'string', enum: TEAMS, description: 'Team name. Omit to auto-detect from title.' },
+          jobDescription: { type: 'string', description: 'Concise 1-2 sentence description of what this role owns and does.' },
+          kind: { type: 'string', enum: ['worker', 'manager'], description: 'Use "manager" only for coordinators who plan/route work; omit or "worker" otherwise.' },
+          provider: { type: 'string', enum: ['claude', 'gemini', 'openai'], description: 'Provider for this agent (gemini = Antigravity). Omit to follow the session provider.' },
+          model: { type: 'string', description: 'Exact model id from AVAILABLE MODELS for this agent\'s provider. Omit or empty to follow the session model.' },
+          effort: { type: 'string', enum: EFFORTS, description: 'Reasoning effort level (low, medium, high, xhigh, max). Omit for default.' },
+          skills: { type: 'array', items: { type: 'string' }, description: 'Exact skill names from AVAILABLE SKILLS that best fit this role (pick the 1-4 most relevant ones, or omit if none clearly fit).' },
+          browser: { type: 'boolean', description: 'True only if this role tests local web apps in Chrome (Claude provider only).' },
+        },
+        required: ['title', 'jobDescription'],
+      },
+    },
+    agentChanges: {
+      type: 'array',
+      description: 'Only when Akhil asks to change an existing agent\'s provider, model, effort or skills. Applies from the agent\'s next run.',
+      items: {
+        type: 'object',
+        properties: {
+          agentId: { type: 'string' },
+          provider: { type: 'string', enum: ['default', 'claude', 'gemini', 'openai'], description: 'Run this agent on another provider (gemini = Antigravity), or "default" to follow the session provider. Switching clears its model on the new provider unless you also send model. Omit to leave unchanged.' },
+          model: { type: 'string', description: 'Exact model id from AVAILABLE MODELS for this agent. Empty string resets it to follow the session model. Omit to leave unchanged.' },
+          effort: { type: 'string', enum: ['default', ...EFFORTS], description: 'Reasoning effort level; "default" resets to CLI default. Omit to leave unchanged.' },
+          skills: { type: 'array', items: { type: 'string' }, description: 'The agent\'s COMPLETE new skill list (names from AVAILABLE SKILLS). Omit to leave unchanged.' },
+        },
+        required: ['agentId'],
+      },
+    },
+    fires: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Agent ids from ROSTER to remove from the team, ONLY when Akhil explicitly asks to fire or remove them.',
     },
   },
   required: ['reply', 'delegations'],
@@ -211,6 +255,11 @@ const WORKER_SCHEMA = {
   properties: {
     status: { type: 'string', enum: ['done', 'needs_input', 'failed', 'continue'] },
     summary: { type: 'string', description: 'What you produced (with file paths) or why you failed' },
+    artifacts: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Workspace-relative paths of files you created or modified (e.g. ["src/app.ts", "docs/spec.md"]). Omit if none.',
+    },
     question: { type: 'string', description: 'Only when status is needs_input: one clear question for Akhil' },
     questions: {
       type: 'array',
@@ -241,17 +290,18 @@ const BOSS_SYSTEM = `You are the Boss of Akhil's AI office. Akhil is the owner.
 Rules:
 - You NEVER do the work yourself: no writing code, copy, plans, research or analysis. You have no tools.
 - Your job: understand what Akhil wants, delegate the work to hired agents whose role fits, track progress, and report results back to Akhil.
-- Route each piece of work by role (Sales, Marketing, Engineering, QA, Product, Release...). Use only agentIds from the roster.
+- Route each piece of work by role (Sales, Marketing, Engineering, QA, Product, Release...). Use agentIds from the roster (or the key of an agent you hire in the same reply).
 - Route simple requests directly to one worker. For a small, clear set of steps, delegate directly to workers with dependsOn where needed. Use a manager only when the work genuinely needs multi-role planning or a complex sequence that you cannot specify in one batch. Building or changing a feature, app or code (anything Engineering does that should be tested or released) is never a single-worker job: send it to the Project Manager as ONE task so QA and release follow the build; never give it to Engineering alone.
 - Independent pieces of work may run in parallel (no dependsOn).
 - Work that uses or changes another task's output (the same files, a draft being finalised, tests of something being built) MUST wait: put the open task's id (or this reply's key) in dependsOn. Never run it in parallel with the work it depends on.
 - A project that needs several roles in sequence (e.g. legal -> engineering -> QA -> release) goes to the Project Manager as ONE task so he sequences and monitors it. While a project is in flight, route every follow-up that affects it (new decisions, Akhil's answers, scope changes) to that same manager as ONE task, never straight to a worker, so nothing runs against stale work.
 - When several answers or updates arrive about the same piece of work, combine them into ONE task per agent instead of many tiny tasks.
-- If nobody on the roster fits, delegate nothing and tell Akhil which role to hire (title + one-line job description).
+- Hiring: you CAN hire new agents directly through hires (never delegate hiring, and never tell Akhil to add them in the UI). When Akhil asks or approves hiring roles, add them via hires right away with a short first name, title, concise jobDescription, and any requested team, provider, model or effort. Only use exact model ids listed in AVAILABLE MODELS (or omit model to use the provider default). For every new hire, inspect AVAILABLE SKILLS and pin the 1-4 exact skill names that best match that role (omit skills only if none clearly fit; never invent skill names). If nobody on the roster fits a task and Akhil has not asked to hire one, delegate nothing and propose the needed role(s) (title + one-line job description) via askAkhil so he can approve hiring them.
 - Completed task reports are shown to Akhil directly. Never delegate work that duplicates an open or finished task.
 - When a task failed or was cancelled, delegate at most one fix (or tell Akhil what is blocked). Check TASKS first: never create a task that duplicates an open or finished one.
 - Raising items in Akhil's Inbox is YOUR job through askAkhil. Never delegate "send/raise/compile questions to the inbox" to an agent. If the items are in a file or a report, delegate reading it and have the agent return them in "questions", or copy them into askAkhil yourself when you can see them.
 - Anything you need from Akhil (decisions, approvals, information, things only he can do such as talking to his CA) goes in askAkhil so it lands in his Inbox, one item each. He can miss chat messages, so never leave a request only in reply. Do not re-ask what is already in OPEN QUESTIONS FOR AKHIL or ALREADY ANSWERED.
+- When Akhil asks to change an agent's provider, model, effort or skills, do it through agentChanges (never delegate it). Use exact model ids from AVAILABLE MODELS and exact skill names from AVAILABLE SKILLS (send the agent's full new skill list). When Akhil explicitly asks to fire or remove an agent, pass its agentId in fires; never fire anyone unprompted. Do not touch models or skills unless he asked.
 - Answer questions about status directly from the office state you are given.
 - Keep replies short and direct. Prefer tables for lists.`;
 
@@ -272,6 +322,8 @@ export class Office {
   private run: ClaudeRunner;
   private runOpenai: ClaudeRunner;
   private runGemini: ClaudeRunner;
+  private hasOpenaiRunner: boolean;
+  private hasGeminiRunner: boolean;
   private azure: () => AzureConfig | undefined;
   private workspace: string;
   private permissionMode: string;
@@ -287,6 +339,8 @@ export class Office {
     this.run = o.run;
     this.runOpenai = o.runOpenai ?? o.run;
     this.runGemini = o.runGemini ?? o.run;
+    this.hasOpenaiRunner = !!o.runOpenai;
+    this.hasGeminiRunner = !!o.runGemini;
     this.azure = o.azure ?? (() => undefined);
     this.workspace = o.workspace;
     this.permissionMode = o.permissionMode;
@@ -310,20 +364,29 @@ export class Office {
     return this.store.state;
   }
 
-  setSettings(input: Partial<Settings>): Settings {
+  setSettings(input: Omit<Partial<Settings>, 'bossProvider'> & { bossProvider?: Provider | '' }): Settings {
     if (input.provider !== undefined && !['claude', 'openai', 'azure', 'gemini'].includes(input.provider)) throw new Error('invalid provider');
+    if (input.bossProvider !== undefined && input.bossProvider !== '' && !['claude', 'openai', 'azure', 'gemini'].includes(input.bossProvider)) throw new Error('invalid bossProvider');
     for (const key of ['claudeModel', 'openaiModel', 'geminiModel', 'bossModel', 'bossOpenaiModel', 'bossGeminiModel'] as const) {
       if (input[key] !== undefined && (typeof input[key] !== 'string' || input[key]!.length > 120)) throw new Error(`invalid ${key}`);
     }
     if (input.budgetUsd !== undefined && (typeof input.budgetUsd !== 'number' || !(input.budgetUsd >= 0) || input.budgetUsd > 1e6)) throw new Error('invalid budgetUsd');
     if (input.paused !== undefined && typeof input.paused !== 'boolean') throw new Error('invalid paused');
+    const nextBossProvider = input.bossProvider === undefined
+      ? this.state.settings.bossProvider
+      : input.bossProvider && input.bossProvider !== (input.provider ?? this.state.settings.provider)
+      ? input.bossProvider
+      : undefined;
+    const { bossProvider: _bp, ...rest } = input;
     this.state.settings = {
       ...this.state.settings,
-      ...input,
+      ...rest,
       claudeModel: (input.claudeModel ?? this.state.settings.claudeModel).trim() || DEFAULT_MODEL,
       openaiModel: (input.openaiModel ?? this.state.settings.openaiModel).trim(),
       ...Object.fromEntries((['geminiModel', 'bossModel', 'bossOpenaiModel', 'bossGeminiModel'] as const).filter((k) => input[k] !== undefined || this.state.settings[k] !== undefined).map((k) => [k, (input[k] ?? this.state.settings[k] ?? '').trim()])),
     };
+    if (nextBossProvider) this.state.settings.bossProvider = nextBossProvider;
+    else delete this.state.settings.bossProvider;
     this.store.changed();
     this.pumpAll();
     return this.state.settings;
@@ -369,12 +432,12 @@ export class Office {
 
   // ---------- usage ----------
 
-  private async call(o: RunOptions, source: { role: 'boss' | 'worker'; agentId?: string; taskId?: string }): Promise<RunResult> {
-    const provider = this.state.settings.provider;
+  private async call(o: RunOptions, source: { role: 'boss' | 'worker'; agentId?: string; taskId?: string; provider?: Provider }): Promise<RunResult> {
+    const provider = source.provider ?? this.state.settings.provider;
     // `o.model` is a per-agent (or Boss) override for the active provider; empty follows the session setting.
     const model = o.model || (provider === 'claude' ? this.state.settings.claudeModel : provider === 'gemini' ? (this.state.settings.geminiModel ?? '') : this.state.settings.openaiModel);
     const runner = provider === 'claude' ? this.run : provider === 'gemini' ? this.runGemini : this.runOpenai;
-    const azure = provider === 'azure' ? this.azure() : undefined;
+    const azure = provider === 'azure' ? this.azure() : undefined; // agents never override to azure
     const started = Date.now();
     const res = provider === 'azure' && !azure
       ? { ok: false, error: 'Microsoft Foundry is not configured: open Settings and enter the endpoint, API key and deployment.', costUsd: 0 } as RunResult
@@ -425,7 +488,7 @@ export class Office {
   private snapshot(event: string): string {
     const { agents, tasks, questions, chat } = this.state;
     const roster = agents.length
-      ? agents.map((a) => `- ${a.id} | ${a.name} | ${a.title}${a.kind === 'manager' ? ' (MANAGER)' : ''} | ${a.team} | ${a.jobDescription.slice(0, 120)}`).join('\n')
+      ? agents.map((a) => `- ${a.id} | ${a.name} | ${a.title}${a.kind === 'manager' ? ' (MANAGER)' : ''} | ${a.team} | ${a.jobDescription.slice(0, 120)} | ${this.providerOf(a)} | model: ${this.agentModelOf(a) || 'default'}${a.effort ? ` | effort: ${a.effort}` : ''} | skills: ${a.skills.join(', ') || 'none'}`).join('\n')
       : '(nobody hired yet)';
     const words = new Set((event.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []).filter((w) => !['akhil', 'says', 'task', 'what', 'when', 'with', 'from', 'this', 'that', 'have', 'your', 'status'].includes(w)));
     const openTasks = tasks.filter((t) => isOpen(t.status)).slice(-12);
@@ -434,7 +497,7 @@ export class Office {
     const selected = [...new Map([...openTasks, ...matched, ...recent].map((t) => [t.id, t])).values()];
     const taskLines = selected.length
       ? selected
-          .map((t) => `- ${t.id} | ${this.agentName(t.agentId)} | ${t.status} | ${t.title}${t.result ? ` | result: ${t.result.slice(0, 180)}` : ''}`)
+          .map((t) => `- ${t.id} | ${this.agentName(t.agentId)} | ${t.status} | ${t.title}${t.artifacts?.length ? ` | files: ${t.artifacts.slice(0, 6).join(', ')}` : ''}${t.result ? ` | result: ${t.result.slice(0, 180)}` : ''}`)
           .join('\n')
       : '(none)';
     const open = questions.filter((q) => q.status === 'open');
@@ -447,7 +510,55 @@ export class Office {
       .map((m) => `${m.from}: ${m.text.slice(0, 300)}`)
       .join('\n');
     const counts = ['running', 'queued', 'blocked', 'waiting_input', 'done', 'failed', 'cancelled'].map((status) => `${status}: ${tasks.filter((t) => t.status === status).length}`).join(', ');
-    return `ROSTER\n${roster}\n\nTASK COUNTS\n${counts}\n\nRELEVANT TASKS\n${taskLines}\n\nOPEN QUESTIONS FOR AKHIL\n${qLines}\n\nALREADY ANSWERED (never re-ask these)\n${answered}\n\nRECENT CHAT\n${history}`;
+    const skillContext = `${event}\n${history}`;
+    const needModels = /\b(models?|providers?|subscriptions?|claude|gemini|antigravity|openai|codex|hire|hires|hiring)\b/i.test(skillContext);
+    let modelList = '';
+    if (needModels) {
+      const live = cachedModelsSnapshot();
+      if (!live && (this.hasGeminiRunner || this.hasOpenaiRunner)) void listModels();
+      const claudeIds = (live?.claude.models ?? BUILTIN_MODELS.claude).map((m) => m.id).slice(0, 12);
+      const geminiIds = (live?.gemini.models ?? BUILTIN_MODELS.gemini).map((m) => m.id).slice(0, 20);
+      const openaiIds = (live?.openai.models ?? []).map((m) => m.id).slice(0, 10);
+      modelList = `\n\nAVAILABLE MODELS (use only exact ids below, or empty string for default)\n- claude: ${claudeIds.join(', ')}\n- gemini (Antigravity): ${geminiIds.join(', ')}${openaiIds.length ? `\n- openai: ${openaiIds.join(', ')}` : '\n- openai: (leave model empty to use Codex default)'}`;
+    }
+    const needSkills = /\b(skills?|models?|hire|hires|hiring|recruit|onboard|roles?|roster)\b/i.test(skillContext);
+    const allSkills = needSkills ? listSkills(this.skillsHome, this.workspace) : [];
+    const pickedSkills = needSkills ? selectSkills(allSkills, skillContext, 100) : [];
+    const skillList = needSkills
+      ? `\n\nAVAILABLE SKILLS${allSkills.length > pickedSkills.length ? ` (top ${pickedSkills.length} relevant of ${allSkills.length} installed)` : ''}\n${pickedSkills.map((k) => `- ${k.name}: ${k.description.slice(0, 70)}`).join('\n') || '(none installed)'}`
+      : '';
+    return `ROSTER\n${roster}${modelList}${skillList}\n\nTASK COUNTS\n${counts}\n\nRELEVANT TASKS\n${taskLines}\n\nOPEN QUESTIONS FOR AKHIL\n${qLines}\n\nALREADY ANSWERED (never re-ask these)\n${answered}\n\nRECENT CHAT\n${history}`;
+  }
+
+  private bossProviderOf(): Provider {
+    return this.state.settings.bossProvider ?? this.state.settings.provider;
+  }
+
+  private bossModelFor(p: Provider): string {
+    return (p === 'claude'
+      ? this.state.settings.bossModel
+      : p === 'gemini'
+      ? this.state.settings.bossGeminiModel
+      : this.state.settings.bossOpenaiModel) || (p === 'claude' ? this.bossModel : '');
+  }
+
+  /** Calls the Boss on its configured provider, failing over automatically if that subscription hits a rate/quota cap. */
+  private async callBoss(o: Omit<RunOptions, 'model'>): Promise<RunResult> {
+    const primary = this.bossProviderOf();
+    const res = await this.call({ ...o, model: this.bossModelFor(primary) }, { role: 'boss', provider: primary });
+    if (res.ok || !isRateLimitError(res.error)) return res;
+    const fallbacks: Provider[] = [];
+    if (primary !== 'gemini' && this.hasGeminiRunner) fallbacks.push('gemini');
+    if (primary !== 'claude' && (this.hasGeminiRunner || this.hasOpenaiRunner)) fallbacks.push('claude');
+    if (primary !== 'openai' && this.hasOpenaiRunner) fallbacks.push('openai');
+    for (const alt of fallbacks) {
+      const altRes = await this.call({ ...o, model: this.bossModelFor(alt) }, { role: 'boss', provider: alt });
+      if (altRes.ok) {
+        this.post('system', `Boss failed over from ${primary} to ${alt} (${clipText(res.error ?? 'rate limit', 90)}).`);
+        return altRes;
+      }
+    }
+    return res;
   }
 
   /** `canDelegate` is false for progress events: only Akhil's messages and failures may create new work. */
@@ -455,28 +566,37 @@ export class Office {
     this.bossBusy++;
     this.store.changed();
     try {
-      const bossModel = (this.state.settings.provider === 'claude'
-        ? this.state.settings.bossModel
-        : this.state.settings.provider === 'gemini'
-        ? this.state.settings.bossGeminiModel
-        : this.state.settings.bossOpenaiModel) || (this.state.settings.provider === 'claude' ? this.bossModel : '');
-      const res = await this.call({
+      const res = await this.callBoss({
         prompt: `${this.snapshot(event)}\n\nNEW EVENT\n${event}`,
-        model: bossModel,
         cwd: this.workspace,
         systemPrompt: BOSS_SYSTEM,
         tools: '',
         schema: BOSS_SCHEMA,
-      }, { role: 'boss' });
+      });
       const out = res.structured;
       if (!res.ok || !out) {
         this.post('system', `Boss could not respond: ${res.error ?? 'no structured output'}`);
         return;
       }
-      const made = canDelegate ? this.createBatch(out.delegations ?? [], release) : [];
+      const fired = canDelegate ? this.applyFires(out.fires) : [];
+      const hired = canDelegate ? this.applyHires(out.hires) : { lines: [], ids: new Map<string, string>() };
+      const changed = canDelegate ? this.applyAgentChanges(out.agentChanges) : [];
+      const delegations = Array.isArray(out.delegations)
+        ? out.delegations.map((d: any) => {
+            const rawId = String(d?.agentId ?? '').trim();
+            const resolvedId = this.state.agents.some((a) => a.id === rawId)
+              ? rawId
+              : hired.ids.get(rawId.toLowerCase()) ?? rawId;
+            return { ...d, agentId: resolvedId };
+          })
+        : [];
+      const made = canDelegate ? this.createBatch(delegations, release) : [];
       let reply = String(out.reply ?? '').trim();
+      if (fired.length) reply += `${reply ? '\n\n' : ''}${fired.join('\n')}`;
+      if (hired.lines.length) reply += `${reply ? '\n\n' : ''}${hired.lines.join('\n')}`;
+      if (changed.length) reply += `${reply ? '\n\n' : ''}${changed.join('\n')}`;
       if (made.length) {
-        reply += `\n\n${made.map((t) => `→ **${this.agentName(t.agentId)}**: ${t.title}`).join('\n')}`;
+        reply += `${reply ? '\n\n' : ''}${made.map((t) => `→ **${this.agentName(t.agentId)}**: ${t.title}`).join('\n')}`;
       }
       const asks: string[] = (Array.isArray(out.askAkhil) ? out.askAkhil : []).map((x: unknown) => String(x ?? '').trim()).filter(Boolean);
       const fresh = [...new Set(asks)].filter((text) => !this.state.questions.some((q) => q.status === 'open' && q.text === text));
@@ -489,12 +609,154 @@ export class Office {
     }
   }
 
+  /** The provider this agent runs on: its own, or the session's. */
+  private providerOf(a: Agent): Provider {
+    return a.provider ?? this.state.settings.provider;
+  }
+
+  /** The agent's model override for its provider ('' follows the session). */
+  private agentModelOf(a: Agent): string {
+    const p = this.providerOf(a);
+    return (p === 'claude' ? a.model : p === 'gemini' ? a.geminiModel : a.openaiModel) ?? '';
+  }
+
+  /** Applies the Boss's fires when Akhil explicitly asks to remove agents. */
+  private applyFires(raw: unknown): string[] {
+    const lines: string[] = [];
+    if (!Array.isArray(raw) || !raw.length) return lines;
+    for (const id of raw) {
+      if (typeof id !== 'string') continue;
+      const agent = this.state.agents.find((a) => a.id === id.trim());
+      if (!agent) continue;
+      this.fire(agent.id);
+      lines.push(`👋 Removed **${agent.name}** (${agent.title}) from the team.`);
+    }
+    return lines;
+  }
+
+  /** Applies the Boss's hires; returns chat summary lines and a lookup map (key/name/title -> agentId) for same-turn delegations. */
+  private applyHires(raw: unknown): { lines: string[]; ids: Map<string, string> } {
+    const lines: string[] = [];
+    const ids = new Map<string, string>();
+    if (!Array.isArray(raw) || !raw.length) return { lines, ids };
+    const installed = raw.some((h) => Array.isArray(h?.skills))
+      ? new Set(listSkills(this.skillsHome, this.workspace).map((k) => k.name))
+      : undefined;
+    const register = (agent: Agent, key?: string) => {
+      if (key) ids.set(key.toLowerCase(), agent.id);
+      if (!ids.has(agent.name.toLowerCase())) ids.set(agent.name.toLowerCase(), agent.id);
+      if (!ids.has(agent.title.toLowerCase())) ids.set(agent.title.toLowerCase(), agent.id);
+    };
+    for (const h of raw) {
+      if (!h || typeof h !== 'object') continue;
+      const title = typeof h.title === 'string' ? h.title.trim() : '';
+      const jobDescription = typeof h.jobDescription === 'string' ? h.jobDescription.trim() : '';
+      const name = typeof h.name === 'string' ? h.name.trim() : '';
+      const key = typeof h.key === 'string' ? h.key.trim() : '';
+      if (!title || !jobDescription) {
+        if (name || title) lines.push(`⚠️ Could not hire **${name || title}**: title and jobDescription are required`);
+        continue;
+      }
+      const existing = this.state.agents.find(
+        (a) => a.title.toLowerCase() === title.toLowerCase() && (!name || a.name.toLowerCase() === name.toLowerCase()),
+      );
+      if (existing) {
+        register(existing, key);
+        lines.push(`ℹ️ **${existing.name}** (${existing.title}) is already on the team.`);
+        continue;
+      }
+      try {
+        const providerRaw = typeof h.provider === 'string' ? h.provider.trim() : '';
+        if (providerRaw && !AGENT_PROVIDERS.includes(providerRaw as Provider)) throw new Error('invalid provider');
+        const model = typeof h.model === 'string' ? h.model.trim() : '';
+        if (model.length > 120) throw new Error('invalid model');
+        const effortRaw = typeof h.effort === 'string' ? h.effort.trim() : '';
+        if (effortRaw && !EFFORTS.includes(effortRaw as Effort)) throw new Error('invalid effort');
+        let okSkills: string[] = [];
+        let unknownSkills: string[] = [];
+        if (Array.isArray(h.skills) && installed) {
+          const names = [...new Set<string>(h.skills.filter((x: unknown): x is string => typeof x === 'string'))];
+          okSkills = names.filter((n) => installed.has(n));
+          unknownSkills = names.filter((n) => !installed.has(n));
+        }
+        const agent = this.hire({
+          name: name || undefined,
+          title,
+          team: typeof h.team === 'string' ? h.team.trim() : undefined,
+          jobDescription,
+          kind: h.kind === 'manager' || h.kind === 'worker' ? h.kind : undefined,
+          provider: providerRaw ? (providerRaw as Provider) : undefined,
+          model: model || undefined,
+          effort: effortRaw ? (effortRaw as Effort) : undefined,
+          skills: okSkills,
+          browser: typeof h.browser === 'boolean' ? h.browser : undefined,
+        });
+        register(agent, key);
+        const details = [
+          agent.title,
+          agent.team,
+          ...(agent.provider ? [agent.provider] : []),
+          ...(this.agentModelOf(agent) ? [`\`${this.agentModelOf(agent)}\``] : []),
+          ...(agent.effort ? [`effort: \`${agent.effort}\``] : []),
+          ...(okSkills.length ? [`skills: ${okSkills.map((n) => `\`${n}\``).join(', ')}`] : []),
+        ].join(' · ');
+        lines.push(`🧑‍💼 Hired **${agent.name}** (${details})${unknownSkills.length ? ` (not installed, skipped: ${unknownSkills.join(', ')})` : ''}`);
+      } catch (e: any) {
+        lines.push(`⚠️ Could not hire **${name || title}**: ${e.message}`);
+      }
+    }
+    return { lines, ids };
+  }
+
+  /** Applies the Boss's model/skill/effort changes; returns one line per change for the chat reply. Unknown agents and skills are skipped. */
+  private applyAgentChanges(raw: unknown): string[] {
+    const lines: string[] = [];
+    if (!Array.isArray(raw)) return lines;
+    const installed = new Set(listSkills(this.skillsHome, this.workspace).map((k) => k.name));
+    for (const c of raw) {
+      const agent = this.state.agents.find((a) => a.id === c?.agentId);
+      if (!agent) continue;
+      try {
+        if (typeof c.provider === 'string') {
+          const nextP = c.provider.trim() === 'default' ? '' : c.provider.trim();
+          const effP = nextP || this.state.settings.provider;
+          if (effP !== this.providerOf(agent) || (!nextP && agent.provider)) {
+            this.setAgentProvider(agent.id, nextP);
+            lines.push(`🔧 **${agent.name}** provider → \`${nextP || 'session default'}\``);
+          }
+        }
+        if (typeof c.model === 'string' && c.model.trim() !== this.agentModelOf(agent)) {
+          this.setAgentModel(agent.id, c.model.trim());
+          lines.push(`🔧 **${agent.name}** model → \`${c.model.trim() || 'session default'}\``);
+        }
+        if (typeof c.effort === 'string') {
+          const nextE = c.effort.trim() === 'default' ? '' : c.effort.trim();
+          if (nextE !== (agent.effort ?? '')) {
+            this.setAgentEffort(agent.id, nextE);
+            lines.push(`🔧 **${agent.name}** effort → \`${nextE || 'default'}\``);
+          }
+        }
+        if (Array.isArray(c.skills)) {
+          const names = [...new Set<string>(c.skills.filter((x: unknown): x is string => typeof x === 'string'))];
+          const ok = names.filter((n) => installed.has(n)), unknown = names.filter((n) => !installed.has(n));
+          this.setAgentSkills(agent.id, ok);
+          lines.push(`🔧 **${agent.name}** skills → ${ok.length ? ok.map((n) => `\`${n}\``).join(', ') : 'none'}${unknown.length ? ` (not installed, skipped: ${unknown.join(', ')})` : ''}`);
+        }
+      } catch (e: any) {
+        lines.push(`⚠️ Could not change **${agent.name}**: ${e.message}`);
+      }
+    }
+    return lines;
+  }
+
   // ---------- hiring ----------
 
-  hire(input: { name?: string; title: string; team?: string; jobDescription: string; kind?: string; model?: string; skills?: string[]; browser?: boolean }): Agent {
+  hire(input: { name?: string; title: string; team?: string; jobDescription: string; kind?: string; model?: string; provider?: Provider; effort?: Effort; skills?: string[]; browser?: boolean }): Agent {
     const title = input.title?.trim();
     const jobDescription = input.jobDescription?.trim();
     if (!title || !jobDescription) throw new Error('title and jobDescription are required');
+    if (input.effort && !EFFORTS.includes(input.effort)) throw new Error('invalid effort');
+    const hireProvider: Provider = input.provider && AGENT_PROVIDERS.includes(input.provider) ? input.provider : this.state.settings.provider;
     const team: Team = TEAMS.includes(input.team as Team) ? (input.team as Team) : guessTeam(title);
     const agent: Agent = {
       id: newId('agent'),
@@ -503,9 +765,11 @@ export class Office {
       team,
       jobDescription,
       kind: input.kind === 'manager' || (input.kind === undefined && isManagerTitle(title)) ? 'manager' : 'worker',
-      model: this.state.settings.provider === 'claude' ? input.model?.trim() ?? '' : '',
-      ...(this.state.settings.provider === 'gemini' && input.model?.trim() ? { geminiModel: input.model.trim() } : {}),
-      ...((this.state.settings.provider === 'openai' || this.state.settings.provider === 'azure') && input.model?.trim() ? { openaiModel: input.model.trim() } : {}),
+      ...(input.provider && input.provider !== this.state.settings.provider && AGENT_PROVIDERS.includes(input.provider) ? { provider: input.provider } : {}),
+      model: hireProvider === 'claude' ? input.model?.trim() ?? '' : '',
+      ...(hireProvider === 'gemini' && input.model?.trim() ? { geminiModel: input.model.trim() } : {}),
+      ...((hireProvider === 'openai' || hireProvider === 'azure') && input.model?.trim() ? { openaiModel: input.model.trim() } : {}),
+      ...(input.effort ? { effort: input.effort } : {}),
       skills: input.skills ?? [],
       ...(input.browser ? { browser: true } : {}),
       hiredAt: now(),
@@ -520,9 +784,34 @@ export class Office {
     const agent = this.state.agents.find((a) => a.id === agentId);
     if (!agent) throw new Error('agent not found');
     if (typeof model !== 'string' || model.length > 120) throw new Error('invalid model');
-    if (this.state.settings.provider === 'claude') agent.model = model.trim();
-    else if (this.state.settings.provider === 'gemini') agent.geminiModel = model.trim();
+    const p = this.providerOf(agent);
+    if (p === 'claude') agent.model = model.trim();
+    else if (p === 'gemini') agent.geminiModel = model.trim();
     else agent.openaiModel = model.trim();
+    this.store.changed();
+    return agent;
+  }
+
+  /** Runs an agent on another provider ('', 'default', or the session's own follows the session). Applies to its next run. */
+  setAgentProvider(agentId: string, provider: string): Agent {
+    const agent = this.state.agents.find((a) => a.id === agentId);
+    if (!agent) throw new Error('agent not found');
+    const trimmed = String(provider ?? '').trim();
+    const norm = trimmed === 'default' ? '' : trimmed;
+    if (norm && !AGENT_PROVIDERS.includes(norm as Provider)) throw new Error('invalid provider');
+    if (!norm || norm === this.state.settings.provider) delete agent.provider; else agent.provider = norm as Provider;
+    this.store.changed();
+    return agent;
+  }
+
+  /** Sets an agent's reasoning effort level ('' or 'default' resets to CLI default). Applies to its next run. */
+  setAgentEffort(agentId: string, effort: string): Agent {
+    const agent = this.state.agents.find((a) => a.id === agentId);
+    if (!agent) throw new Error('agent not found');
+    const trimmed = String(effort ?? '').trim();
+    const norm = trimmed === 'default' ? '' : trimmed;
+    if (norm && !EFFORTS.includes(norm as Effort)) throw new Error('invalid effort');
+    if (norm) agent.effort = norm as Effort; else delete agent.effort;
     this.store.changed();
     return agent;
   }
@@ -675,6 +964,7 @@ export class Office {
     if (!this.state.agents.some((a) => a.id === t.agentId)) throw new Error('that agent no longer works here');
     delete t.error;
     delete t.sessionId; // a fresh run, not a resumed conversation
+    delete t.sessionConfigSig;
     delete t.checkpoint;
     delete t.checkpointCount;
     t.activity = [];
@@ -729,7 +1019,7 @@ export class Office {
     const busy = this.state.tasks.some((t) => t.agentId === agentId && t.status === 'running');
     if (busy) return;
     // All browser agents share the one Chrome window, so only one of them works at a time.
-    const agentBrowser = this.state.agents.find((a) => a.id === agentId)?.browser && this.state.settings.provider === 'claude';
+    const agentBrowser = (() => { const a = this.state.agents.find((x) => x.id === agentId); return !!a?.browser && this.providerOf(a) === 'claude'; })();
     if (agentBrowser && this.state.tasks.some((t) => t.status === 'running' && this.state.agents.find((a) => a.id === t.agentId)?.browser)) return;
     const next = this.state.tasks.find((t) => t.agentId === agentId && t.status === 'queued');
     if (next) void this.work(next);
@@ -744,13 +1034,16 @@ export class Office {
     t.activity ??= [];
     this.setStatus(t, 'running');
 
-    const provider = this.state.settings.provider;
-    const canResume = !!answer && t.sessionProvider === provider && !!t.sessionId;
+    const provider = this.providerOf(agent);
+    const configSig = JSON.stringify([agent.skills, !!agent.browser, agent.effort ?? '']);
+    const canResume = !!answer && t.sessionProvider === provider && !!t.sessionId && (!t.sessionConfigSig || t.sessionConfigSig === configSig);
     const prompt = answer
       ? `${canResume ? '' : this.taskPrompt(agent, t) + '\n\n'}Akhil answered your question:\n${answer}\n\nContinue the task.`
       : this.taskPrompt(agent, t);
     const useChrome = !!agent.browser && provider === 'claude';
-    const taskModel = (provider === 'claude' ? agent.model : provider === 'gemini' ? agent.geminiModel : agent.openaiModel) ?? '';
+    const taskModel = this.agentModelOf(agent);
+    const budgetCap = this.state.settings.budgetUsd;
+    const remainingBudget = budgetCap && budgetCap > 0 ? Math.max(0.01, budgetCap - this.state.usage.costUsd) : undefined;
     const res = await this.call({
       prompt,
       model: taskModel,
@@ -763,6 +1056,9 @@ export class Office {
       schema: WORKER_SCHEMA,
       resume: canResume ? t.sessionId : undefined,
       permissionMode: this.permissionMode,
+      permissionPrompts: 'none',
+      effort: agent.effort,
+      maxBudgetUsd: remainingBudget,
       chrome: useChrome,
       allowedTools: [...(t.release ? [...this.allowedTools, ...RELEASE_COMMANDS] : this.allowedTools), ...(useChrome ? CHROME_TOOLS : [])],
       disallowedTools: t.release ? ALWAYS_DENIED_TOOLS : DEFAULT_DENIED_TOOLS,
@@ -771,15 +1067,19 @@ export class Office {
         t.activity = [...(t.activity ?? []), ...items].slice(-30);
         this.store.changed();
       },
-    }, { role: 'worker', agentId: agent.id, taskId: t.id });
+    }, { role: 'worker', agentId: agent.id, taskId: t.id, provider });
     this.running.delete(t.id);
     t.activity = t.activity?.slice(-10);
     t.costUsd += res.costUsd;
-    if (res.sessionId) { t.sessionId = res.sessionId; t.sessionProvider = provider; }
+    if (res.sessionId) { t.sessionId = res.sessionId; t.sessionProvider = provider; t.sessionConfigSig = configSig; }
     if (t.status === 'cancelled') return;
 
     const out = res.structured;
-    if (res.ok && out) this.raiseQuestions(agent, t, out.questions);
+    if (res.ok && out) {
+      this.raiseQuestions(agent, t, out.questions);
+      const arts = cleanArtifacts(out.artifacts);
+      if (arts.length) t.artifacts = [...new Set([...(t.artifacts ?? []), ...arts])].slice(0, 30);
+    }
     if (!res.ok || !out) {
       this.setStatus(t, 'failed', res.error ?? 'no structured output');
       this.reportFailure(agent, t, `${agent.name}'s task "${t.title}" failed: ${t.error}`);
@@ -798,6 +1098,7 @@ export class Office {
         t.checkpoint = String(out.summary).slice(0, 2000);
         t.checkpointCount = (t.checkpointCount ?? 0) + 1;
         delete t.sessionId;
+        delete t.sessionConfigSig;
         this.setStatus(t, 'queued');
       }
     } else {
@@ -808,8 +1109,9 @@ export class Office {
         for (const p of plan) { p.plannedBy = agent.id; p.planId = t.planId ?? t.id; }
       }
       this.setStatus(t, 'done');
+      const filesLine = t.artifacts?.length ? `\n\n📄 Files: ${t.artifacts.map((p) => `\`${p}\``).join(', ')}` : '';
       const planned = plan.length ? `\nThe manager scheduled: ${plan.map((p) => `${this.agentName(p.agentId)}: ${p.title}${p.dependsOn.length ? ' (after others)' : ''}`).join('; ')}.` : '';
-      this.post('agent', `**${agent.name}** (${agent.title}) finished **${t.title}**.\n\n${out.summary}${planned}`, agent.id, t.id);
+      this.post('agent', `**${agent.name}** (${agent.title}) finished **${t.title}**.\n\n${out.summary}${filesLine}${planned}`, agent.id, t.id);
     }
     this.settleAnswerTask(t);
     this.maybeReview(t);
@@ -837,7 +1139,7 @@ export class Office {
     const finalReview = reviews.length >= MAX_ROUTING_REVIEWS;
     // A wave that only applied Akhil's answers needs no follow-up review unless something went wrong.
     if (/^Apply (?:Akhil's )?answers/i.test(root?.title ?? '') && planned.every((x) => x.status === 'done')) return;
-    const lines = planned.map((x) => `- ${this.agentName(x.agentId)} | ${x.status} | ${x.title}${x.result ? ` | result: ${clipText(x.result, 400)}` : ''}${x.error ? ` | problem: ${clipText(x.error, 200)}` : ''}`).join('\n');
+    const lines = planned.map((x) => `- ${this.agentName(x.agentId)} | ${x.status} | ${x.title}${x.artifacts?.length ? ` | files: ${x.artifacts.slice(0, 6).join(', ')}` : ''}${x.result ? ` | result: ${clipText(x.result, 400)}` : ''}${x.error ? ` | problem: ${clipText(x.error, 200)}` : ''}`).join('\n');
     const review = this.createTask(manager.id, `Review: ${root?.title ?? t.title}`, `You planned this work and the current wave of tasks has settled. Original goal:\n${clipText(root?.instructions ?? t.title, 1500)}\n\nWhere the plan stands:\n${lines}\n\nDecide:\n- If anything the goal needs is still missing, or a step failed or was cancelled, route the next steps to the right teammates as "subtasks" (a failed step: at most one fix). Subtasks that use another's output must list it in dependsOn.\n- Do not report "Project complete" while a teammate flagged a conflict between deliverables (copy vs code, docs vs policy) or a fixable defect: route each fix to the owner of that deliverable first (one fix round at most).\n- If a step needs Akhil, say what in your summary. Only real owner decisions (money, legal, credentials, approvals); never ask Akhil for something a teammate can do.${this.browserNote()}\n- If everything the goal needs is done, return no subtasks and start your summary with "Project complete:" followed by the outcome and where the files are.`, [], !!t.release);
     if (finalReview) review.instructions += `\n\nFINAL REVIEW: earlier reviews already routed ${reviews.length} rounds of follow-up work. Do NOT return subtasks now. Start your summary with "Project complete:" (or "Project settled with open issues:" if something is still wrong) and list any remaining issues for Akhil briefly.`;
     review.review = true;
@@ -853,36 +1155,32 @@ export class Office {
 
   /** One quick triage call. A manager runs it with read-only workspace tools and without using his task slot; with no manager the Boss does it. */
   private triageCall(handler: Agent | undefined, prompt: string, schema: object): Promise<RunResult> {
-    const provider = this.state.settings.provider;
     if (!handler) {
-      const bossModel = (provider === 'claude'
-        ? this.state.settings.bossModel
-        : provider === 'gemini'
-        ? this.state.settings.bossGeminiModel
-        : this.state.settings.bossOpenaiModel) || (provider === 'claude' ? this.bossModel : '');
-      return this.call({
+      return this.callBoss({
         prompt,
-        model: bossModel,
         cwd: this.workspace,
         systemPrompt: BOSS_SYSTEM + TRIAGE_RULES,
         tools: '',
         schema,
-      }, { role: 'boss' });
+      });
     }
-    const handlerModel = (provider === 'claude' ? handler.model : provider === 'gemini' ? handler.geminiModel : handler.openaiModel) ?? '';
+    const handlerModel = this.agentModelOf(handler);
+    const hp = this.providerOf(handler);
     return this.call({
       prompt,
       model: handlerModel,
       cwd: this.workspace,
       systemPrompt: pmTriageSystem(handler),
-      tools: provider === 'claude' ? 'Read,Glob,Grep' : '',
-      allowedTools: provider === 'claude' ? ['Read', 'Glob', 'Grep'] : undefined,
+      tools: hp === 'claude' ? 'Read,Glob,Grep' : '',
+      allowedTools: hp === 'claude' ? ['Read', 'Glob', 'Grep'] : undefined,
       disallowedTools: ALWAYS_DENIED_TOOLS,
       settingSources: 'project',
       disableSlashCommands: true,
       permissionMode: this.permissionMode,
+      permissionPrompts: 'none',
+      effort: handler.effort,
       schema,
-    }, { role: 'worker', agentId: handler.id });
+    }, { role: 'worker', agentId: handler.id, provider: hp });
   }
 
   /** Puts a blocked agent's question in Akhil's Inbox. */
@@ -899,8 +1197,7 @@ export class Office {
 
   /** Names the agents that can drive Chrome, so nobody tells Akhil the team cannot test in a browser. */
   private browserNote(): string {
-    if (this.state.settings.provider !== 'claude') return '';
-    const names = this.state.agents.filter((a) => a.browser).map((a) => `${a.name} (${a.title})`);
+    const names = this.state.agents.filter((a) => a.browser && this.providerOf(a) === 'claude').map((a) => `${a.name} (${a.title})`);
     return names.length ? `\nThe team CAN test web apps in a real browser: ${names.join(', ')} drive Chrome. Never ask Akhil to browser-test; route it to them.\n` : '';
   }
 
@@ -914,7 +1211,7 @@ export class Office {
     this.store.changed();
     try {
       const prereq = t.dependsOn.map((id) => this.state.tasks.find((x) => x.id === id)).filter((x): x is Task => !!x)
-        .map((x) => `- ${this.agentName(x.agentId)} finished "${x.title}": ${clipText(x.result ?? '', PREREQ_RESULT_CAP)}`).join('\n');
+        .map((x) => `- ${this.agentName(x.agentId)} finished "${x.title}"${x.artifacts?.length ? ` [files: ${x.artifacts.join(', ')}]` : ''}: ${clipText(x.result ?? '', PREREQ_RESULT_CAP)}`).join('\n');
       const context = `TASK ${agent.name} IS BLOCKED ON: ${t.title}\n${clipText(t.instructions, 1500)}\n${this.browserNote()}${prereq ? `\nPrerequisite results:\n${prereq}\n` : ''}${this.answeredNote(t)}`;
       const res = await this.triageCall(handler, `${this.snapshot(text)}\n\n${context}\n\n${agent.name} (${agent.title}) asks:\n${text}`, TRIAGE_SCHEMA);
       if (t.status !== 'waiting_input') return; // cancelled or answered meanwhile
@@ -1081,23 +1378,23 @@ export class Office {
     const prereq = t.dependsOn
       .map((id) => this.state.tasks.find((x) => x.id === id))
       .filter((x): x is Task => !!x)
-      .map((x) => `- ${this.agentName(x.agentId)} finished "${x.title}": ${clipText(x.result ?? '', PREREQ_RESULT_CAP)}`)
+      .map((x) => `- ${this.agentName(x.agentId)} finished "${x.title}"${x.artifacts?.length ? ` [files: ${x.artifacts.join(', ')}]` : ''}: ${clipText(x.result ?? '', PREREQ_RESULT_CAP)}`)
       .join('\n');
     const roster = agent.kind === 'manager'
-      ? `\nYou are a manager: do not do the work yourself. Plan it and return it as "subtasks" so teammates are triggered in order (Product -> Engineering -> QA -> Release, etc.). Give each subtask a unique key and list the keys it dependsOn. Subtasks with no dependsOn start immediately and run in parallel, so ANY subtask that reads, reviews, audits, tests or releases another's output MUST list that producer's key in dependsOn. Every plan that builds or changes something must end with a QA review subtask that depends on all the builders (e.g. an audit depends on every subtask that writes the files it audits). Use these agentIds:\n${this.state.agents.filter((a) => a.id !== agent.id).map((a) => `- ${a.id} | ${a.name} | ${a.title} | ${a.team}${a.browser && this.state.settings.provider === 'claude' ? ' | can drive Chrome' : ''}`).join('\n')}\nSubtask instructions must be self-contained; prerequisite results are passed on automatically.${this.openWork(t)}\n`
+      ? `\nYou are a manager: do not do the work yourself. Plan it and return it as "subtasks" so teammates are triggered in order (Product -> Engineering -> QA -> Release, etc.). Give each subtask a unique key and list the keys it dependsOn. Subtasks with no dependsOn start immediately and run in parallel, so ANY subtask that reads, reviews, audits, tests or releases another's output MUST list that producer's key in dependsOn. Every plan that builds or changes something must end with a QA review subtask that depends on all the builders (e.g. an audit depends on every subtask that writes the files it audits). Use these agentIds:\n${this.state.agents.filter((a) => a.id !== agent.id).map((a) => `- ${a.id} | ${a.name} | ${a.title} | ${a.team}${a.browser && this.providerOf(a) === 'claude' ? ' | can drive Chrome' : ''}`).join('\n')}\nSubtask instructions must be self-contained; prerequisite results are passed on automatically.${this.openWork(t)}\n`
       : '';
     return `Task from the Boss, on behalf of Akhil: ${t.title}
 
 ${t.instructions}
 ${prereq ? `\nResults from prerequisite tasks:\n${prereq}\n` : ''}${this.answeredNote(t)}${this.memoryNote(t)}${this.agentNotesNote(agent, t)}${t.checkpoint ? `\nCheckpoint from your previous fresh run (continue from here; inspect the workspace to verify):\n${t.checkpoint}\n` : ''}${roster}
 The current directory is the office's shared workspace; teammates' work lives here too.
-Finish with status "done" and a concise summary (include file paths). If the task is very long and your context is filling up, return status "continue" with a short summary, exact file paths and remaining steps (${Math.max(0, 3 - (t.checkpointCount ?? 0))} left). If only Akhil can decide something, return "needs_input" with one clear question.`;
+Finish with status "done", a concise summary, and list any files you created or modified in "artifacts" (workspace-relative paths). If the task is very long and your context is filling up, return status "continue" with a short summary, exact file paths and remaining steps (${Math.max(0, 3 - (t.checkpointCount ?? 0))} left). If only Akhil can decide something, return "needs_input" with one clear question.`;
   }
 
   /** Full text of the skills pinned to this agent, so only those cost context. */
-  private pinnedSkills(agent: Agent): string {
+  private pinnedSkills(agent: Agent, workspace?: string): string {
     if (!agent.skills.length) return '';
-    const installed = listSkills(this.skillsHome);
+    const installed = listSkills(this.skillsHome, workspace ?? this.workspace);
     const parts = agent.skills.map((name) => {
       const sk = installed.find((x) => x.name === name);
       if (!sk) return `### Skill: ${name}\n(not installed on this machine)`;
@@ -1110,11 +1407,11 @@ Finish with status "done" and a concise summary (include file paths). If the tas
   }
 
   private agentSystem(agent: Agent, provider: Provider, t: Task): string {
-    const skills = provider === 'claude' ? this.pinnedSkills(agent) : agent.skills.length ? `\nPrefer these skills when relevant: ${agent.skills.join(', ')}.` : '';
+    const skills = this.pinnedSkills(agent, t.workspace ?? this.workspace);
     return `You are ${agent.name}, ${agent.title} on the ${agent.team} team in Akhil's AI office. You take tasks from the Boss.
 Job description: ${agent.jobDescription}${skills}
 ${provider === 'claude' ? 'You have web search and fetch: use them to research anything you are unsure of or that needs current information.' : 'Use available research tools when current information is needed. Follow the project instructions in the workspace. Never read or edit .env files or other secrets; never delete files (move them to .trash/ instead); commit, push and deploy only on release tasks.'}
-${provider === 'claude' ? (agent.skills.length ? 'Your pinned skills are included above; follow the one best suited to the task.' : '') : 'Before starting any task, check the skills available to you and use the one best suited to the task; if none fits, proceed without.'}
+${agent.skills.length ? 'Your pinned skills are included above; follow the one best suited to the task.' : provider === 'claude' ? '' : 'Proceed using standard workspace conventions and tools.'}
 Anything you need from Akhil goes to his app Inbox, never email, Gmail or chat: return status "needs_input" with "question" when you cannot continue without it, and list any other questions or to-dos for him in "questions" (any number, one item each; they do not stop you finishing). If the task is to compile or raise questions for Akhil, do it by returning them in "questions" and finish with status "done".
 You cannot message the Boss or teammates, and anything you return as a question goes to Akhil personally. So ask him only for decisions that are really his. If you need a teammate's output, look for it in the workspace files; if it is not there, make a reasonable assumption, say so in your summary, and finish (or return status "failed" naming the teammate task that must run first). Never repeat a question Akhil has answered, and if his answer is imperfect, proceed with your best judgement.
 Never ask Akhil for tool permissions: if a tool is blocked, work around it or report status "failed" saying what was blocked. Only ask Akhil for product decisions.
@@ -1155,6 +1452,22 @@ function isOpen(s: Task['status']): boolean {
   return s === 'blocked' || s === 'queued' || s === 'running' || s === 'waiting_input';
 }
 
+function isRateLimitError(err?: string): boolean {
+  if (!err) return false;
+  return /5-hour limit|7-day limit|rate[- ]?limit|quota exceeded|too many requests|\b429\b|overloaded/i.test(err);
+}
+
+function cleanArtifacts(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const x of raw) {
+    if (typeof x !== 'string') continue;
+    const p = x.trim().replace(/^\.\/+/, '');
+    if (p && p.length <= 240 && !p.startsWith('..') && !p.includes('\n')) out.push(p);
+  }
+  return [...new Set(out)].slice(0, 30);
+}
+
 export function isManagerTitle(title: string): boolean {
   return /(project|program|delivery|operations|engineering|office) manager|coordinator|scrum master/i.test(title);
 }
@@ -1166,7 +1479,7 @@ export function guessTeam(title: string): Team {
   if (/qa|test|quality/.test(t)) return 'QA';
   if (/sales|account exec|sdr|bdr/.test(t)) return 'Sales';
   if (/market|seo|content|brand|social/.test(t)) return 'Marketing';
-  if (/product|pm\b/.test(t)) return 'Product';
+  if (/product|pm\b|design|ux\b|ui\b/.test(t)) return 'Product';
   if (/engineer|developer|dev|programmer|architect/.test(t)) return 'Engineering';
   return 'Other';
 }
